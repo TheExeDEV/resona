@@ -200,7 +200,7 @@ impl InstallerApp {
 
 				match (&status.latest, &status.latest_error) {
 					(Some(latest), _) if status.update_available() => {
-						ui.label(RichText::new(format!("{latest} — update available")).color(ACCENT));
+						ui.label(RichText::new(format!("{latest} - update available")).color(ACCENT));
 					}
 					(Some(latest), _) => {
 						ui.label(latest);

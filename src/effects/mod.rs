@@ -4,6 +4,7 @@ mod distortion;
 mod equalizer;
 mod filter;
 mod param;
+mod parametric;
 mod reverb;
 
 use serde::{Deserialize, Serialize};
@@ -13,7 +14,8 @@ pub use delay::Delay;
 pub use distortion::Distortion;
 pub use equalizer::Equalizer;
 pub use filter::Filter;
-pub use param::{MAX_PARAMS, ParamSpec, ParamValues};
+pub use param::{EqBand, MAX_PARAMS, ParamSpec, ParamValues};
+pub use parametric::ParametricEq;
 pub use reverb::Reverb;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -21,6 +23,7 @@ pub use reverb::Reverb;
 pub enum EffectKind {
 	Filter,
 	Equalizer,
+	ParametricEq,
 	Compressor,
 	Distortion,
 	Delay,
@@ -28,7 +31,8 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
-	pub const ALL: [Self; 6] = [
+	pub const ALL: [Self; 7] = [
+		Self::ParametricEq,
 		Self::Filter,
 		Self::Equalizer,
 		Self::Compressor,
@@ -40,7 +44,8 @@ impl EffectKind {
 	pub const fn label(self) -> &'static str {
 		match self {
 			Self::Filter => "Filter",
-			Self::Equalizer => "Equalizer",
+			Self::Equalizer => "3-band EQ",
+			Self::ParametricEq => "Parametric EQ",
 			Self::Compressor => "Compressor",
 			Self::Distortion => "Distortion",
 			Self::Delay => "Delay",
@@ -52,6 +57,7 @@ impl EffectKind {
 		match self {
 			Self::Filter => filter::PARAMS,
 			Self::Equalizer => equalizer::PARAMS,
+			Self::ParametricEq => parametric::PARAMS,
 			Self::Compressor => compressor::PARAMS,
 			Self::Distortion => distortion::PARAMS,
 			Self::Delay => delay::PARAMS,
@@ -62,12 +68,36 @@ impl EffectKind {
 	pub fn default_values(self) -> ParamValues {
 		ParamValues::defaults(self.params())
 	}
+
+	pub const fn bands(self) -> &'static [EqBand] {
+		match self {
+			Self::Equalizer => equalizer::BANDS,
+			Self::ParametricEq => parametric::BANDS,
+			_ => &[],
+		}
+	}
+
+	pub fn response_curve(
+		self,
+		values: &ParamValues,
+		frequencies: &[f32],
+		sample_rate: f32,
+	) -> Option<Vec<f32>> {
+		let values = values.sanitized(self.params());
+
+		match self {
+			Self::Equalizer => Some(equalizer::response_curve(&values, frequencies, sample_rate)),
+			Self::ParametricEq => Some(parametric::response_curve(&values, frequencies, sample_rate)),
+			_ => None,
+		}
+	}
 }
 
 #[derive(Clone, Debug)]
 pub enum EffectUnit {
 	Filter(Filter),
 	Equalizer(Equalizer),
+	ParametricEq(ParametricEq),
 	Compressor(Compressor),
 	Distortion(Distortion),
 	Delay(Delay),
@@ -79,6 +109,7 @@ impl EffectUnit {
 		let mut unit = match kind {
 			EffectKind::Filter => Self::Filter(Filter::new(sample_rate)),
 			EffectKind::Equalizer => Self::Equalizer(Equalizer::new(sample_rate)),
+			EffectKind::ParametricEq => Self::ParametricEq(ParametricEq::new(sample_rate)),
 			EffectKind::Compressor => Self::Compressor(Compressor::new(sample_rate)),
 			EffectKind::Distortion => Self::Distortion(Distortion::new()),
 			EffectKind::Delay => Self::Delay(Delay::new(sample_rate)),
@@ -93,6 +124,7 @@ impl EffectUnit {
 		match self {
 			Self::Filter(_) => EffectKind::Filter,
 			Self::Equalizer(_) => EffectKind::Equalizer,
+			Self::ParametricEq(_) => EffectKind::ParametricEq,
 			Self::Compressor(_) => EffectKind::Compressor,
 			Self::Distortion(_) => EffectKind::Distortion,
 			Self::Delay(_) => EffectKind::Delay,
@@ -106,6 +138,7 @@ impl EffectUnit {
 		match self {
 			Self::Filter(effect) => effect.apply(&values),
 			Self::Equalizer(effect) => effect.apply(&values),
+			Self::ParametricEq(effect) => effect.apply(&values),
 			Self::Compressor(effect) => effect.apply(&values),
 			Self::Distortion(effect) => effect.apply(&values),
 			Self::Delay(effect) => effect.apply(&values),
@@ -117,6 +150,7 @@ impl EffectUnit {
 		match self {
 			Self::Filter(effect) => effect.reset(),
 			Self::Equalizer(effect) => effect.reset(),
+			Self::ParametricEq(effect) => effect.reset(),
 			Self::Compressor(effect) => effect.reset(),
 			Self::Distortion(_) => {}
 			Self::Delay(effect) => effect.reset(),
@@ -128,6 +162,7 @@ impl EffectUnit {
 		match self {
 			Self::Filter(effect) => effect.process(left, right),
 			Self::Equalizer(effect) => effect.process(left, right),
+			Self::ParametricEq(effect) => effect.process(left, right),
 			Self::Compressor(effect) => effect.process(left, right),
 			Self::Distortion(effect) => effect.process(left, right),
 			Self::Delay(effect) => effect.process(left, right),

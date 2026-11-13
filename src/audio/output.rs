@@ -97,7 +97,7 @@ impl AudioOutput {
 		};
 
 		log::info!(
-			"audio output: {} — {} Hz, {} ch, {}",
+			"audio output: {} - {} Hz, {} ch, {}",
 			info.device_name,
 			info.sample_rate,
 			info.channels,

@@ -95,6 +95,30 @@ impl Biquad {
 		self.a2 = a2 / a0;
 	}
 
+	pub fn copy_coefficients(&mut self, other: &Self) {
+		self.b0 = other.b0;
+		self.b1 = other.b1;
+		self.b2 = other.b2;
+		self.a1 = other.a1;
+		self.a2 = other.a2;
+	}
+
+	pub fn response_db(&self, frequency_hz: f32, sample_rate: f32) -> f32 {
+		let omega = TAU * frequency_hz / sample_rate;
+		let (sin1, cos1) = omega.sin_cos();
+		let (sin2, cos2) = (2.0 * omega).sin_cos();
+		let numerator_real = self.b0 + self.b1 * cos1 + self.b2 * cos2;
+		let numerator_imaginary = self.b1 * sin1 + self.b2 * sin2;
+		let denominator_real = 1.0 + self.a1 * cos1 + self.a2 * cos2;
+		let denominator_imaginary = self.a1 * sin1 + self.a2 * sin2;
+		let numerator = numerator_real * numerator_real + numerator_imaginary * numerator_imaginary;
+		let denominator = (denominator_real * denominator_real
+			+ denominator_imaginary * denominator_imaginary)
+			.max(f32::MIN_POSITIVE);
+
+		10.0 * (numerator / denominator).max(f32::MIN_POSITIVE).log10()
+	}
+
 	pub fn reset(&mut self) {
 		self.z1 = 0.0;
 		self.z2 = 0.0;

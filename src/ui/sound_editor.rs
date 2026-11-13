@@ -10,7 +10,7 @@ use eframe::egui::{
 use super::icons::{Icon, icon_button};
 use super::inspector::param_control;
 use super::widgets::{wide_button, wide_button_enabled};
-use super::{Studio, Theme, UiAction};
+use super::{Studio, Theme, UiAction, eq_graph};
 use crate::config::EditorSettings;
 use crate::dsp::units::gain_to_db;
 use crate::effects::{EffectKind, ParamValues};
@@ -411,7 +411,7 @@ impl SoundEditor {
 
 			let detail = match &self.selection {
 				Some(range) => format!(
-					"Selection {} – {} ({})",
+					"Selection {} - {} ({})",
 					clock(seconds(range.start)),
 					clock(seconds(range.end)),
 					clock(seconds(range.len()))
@@ -488,6 +488,20 @@ impl SoundEditor {
 
 			if previous != self.effect {
 				self.effect_values = self.effect.default_values();
+			}
+
+			let sample_rate = self.clip.sample_rate() as f32;
+			let graph_id = ui.scope_id().with("editor_eq");
+
+			for (param, value) in eq_graph::show(
+				ui,
+				studio.theme,
+				self.effect,
+				&self.effect_values,
+				sample_rate,
+				graph_id,
+			) {
+				self.effect_values.set(param, value);
 			}
 
 			ui.horizontal_wrapped(|ui| {

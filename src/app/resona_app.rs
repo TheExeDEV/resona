@@ -64,6 +64,7 @@ pub struct ResonaApp {
 	settings_window: SettingsWindow,
 	pending: Option<Pending>,
 	allow_close: bool,
+	theme_changed: bool,
 	title: String,
 	message: Option<String>,
 	commands: Vec<EngineCommand>,
@@ -112,6 +113,7 @@ impl ResonaApp {
 			windows: OpenWindows::default(),
 			pending: None,
 			allow_close: false,
+			theme_changed: false,
 			title: String::new(),
 			message: None,
 			commands,
@@ -301,7 +303,7 @@ impl ResonaApp {
 		let title = match self.screen {
 			Screen::Start => APP_NAME.to_owned(),
 			Screen::Studio => format!(
-				"{}{} — {APP_NAME}",
+				"{}{} - {APP_NAME}",
 				self.project.name(),
 				if self.project.is_dirty() { " *" } else { "" }
 			),
@@ -530,6 +532,7 @@ impl ResonaApp {
 			SettingsRequest::Save => self.save_settings(),
 			SettingsRequest::ApplyTheme => {
 				self.theme = Theme::from_settings(&self.settings.theme);
+				self.theme_changed = true;
 			}
 			SettingsRequest::ChooseProjectsFolder => {
 				if let Some(folder) = rfd::FileDialog::new().pick_folder() {
@@ -596,7 +599,7 @@ impl ResonaApp {
 				.load(Arc::new(clip), format!("Recording {}", self.recordings));
 			self.tab = CenterTab::SoundEditor;
 			self.notify(format!(
-				"Recorded {seconds:.1} s — edit it, then press “Send to project”"
+				"Recorded {seconds:.1} s - edit it, then press “Send to project”"
 			));
 
 			return;
@@ -920,6 +923,11 @@ impl eframe::App for ResonaApp {
 		}
 
 		self.handle_actions(&context);
+
+		if std::mem::take(&mut self.theme_changed) {
+			self.theme.apply(&context);
+		}
+
 		self.unsaved_prompt(&context);
 		self.update_title(&context);
 		self.flush_commands();

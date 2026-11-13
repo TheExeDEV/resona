@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use eframe::egui::{CollapsingHeader, ComboBox, DragValue, Frame, RichText, ScrollArea, TextEdit, Ui};
 
-use super::{Knob, Studio, UiAction};
+use super::{Knob, Studio, UiAction, eq_graph};
 use crate::config::GAIN_DB_RANGE;
 use crate::dsp::units::NoteName;
 use crate::dsp::{ENVELOPE_TIME_RANGE, Waveform};
@@ -323,6 +323,22 @@ fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 					studio.project.remove_insert(target, index, studio.commands);
 				}
 			});
+
+			let sample_rate = studio.project.sample_rate();
+			let graph_id = ui.scope_id().with(("eq", target, index));
+
+			for (param, value) in eq_graph::show(
+				ui,
+				studio.theme,
+				effect.kind,
+				&effect.values,
+				sample_rate,
+				graph_id,
+			) {
+				studio
+					.project
+					.set_insert_value(target, index, param, value, studio.commands);
+			}
 
 			ui.horizontal_wrapped(|ui| {
 				for (param, spec) in effect.kind.params().iter().enumerate() {

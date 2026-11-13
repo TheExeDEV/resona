@@ -1,4 +1,4 @@
-use super::{ParamSpec, ParamValues};
+use super::{EqBand, ParamSpec, ParamValues};
 use crate::dsp::{Biquad, BiquadShape};
 
 const LOW_GAIN: usize = 0;
@@ -19,6 +19,42 @@ pub(super) const PARAMS: &[ParamSpec] = &[
 	ParamSpec::linear("High", -18.0, 18.0, 0.0, "dB"),
 	ParamSpec::logarithmic("High freq", 2_000.0, 20_000.0, 8_000.0, "Hz"),
 ];
+
+pub(super) const BANDS: &[EqBand] = &[
+	EqBand {
+		label: "L",
+		frequency: LOW_FREQUENCY,
+		gain: Some(LOW_GAIN),
+		q: None,
+	},
+	EqBand {
+		label: "M",
+		frequency: MID_FREQUENCY,
+		gain: Some(MID_GAIN),
+		q: Some(MID_Q),
+	},
+	EqBand {
+		label: "H",
+		frequency: HIGH_FREQUENCY,
+		gain: Some(HIGH_GAIN),
+		q: None,
+	},
+];
+
+pub(super) fn response_curve(values: &ParamValues, frequencies: &[f32], sample_rate: f32) -> Vec<f32> {
+	let mut equalizer = Equalizer::new(sample_rate);
+	equalizer.apply(values);
+
+	frequencies
+		.iter()
+		.map(|&frequency| {
+			equalizer.bands[0]
+				.iter()
+				.map(|band| band.response_db(frequency, sample_rate))
+				.sum()
+		})
+		.collect()
+}
 
 #[derive(Clone, Debug)]
 pub struct Equalizer {

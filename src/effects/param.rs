@@ -1,6 +1,14 @@
 use serde::{Deserialize, Serialize};
 
-pub const MAX_PARAMS: usize = 8;
+pub const MAX_PARAMS: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EqBand {
+	pub label: &'static str,
+	pub frequency: usize,
+	pub gain: Option<usize>,
+	pub q: Option<usize>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ParamSpec {
@@ -72,7 +80,26 @@ impl ParamSpec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Vec<f32>", into = "Vec<f32>")]
 pub struct ParamValues([f32; MAX_PARAMS]);
+
+impl From<Vec<f32>> for ParamValues {
+	fn from(values: Vec<f32>) -> Self {
+		let mut array = [0.0; MAX_PARAMS];
+
+		for (slot, value) in array.iter_mut().zip(values) {
+			*slot = value;
+		}
+
+		Self(array)
+	}
+}
+
+impl From<ParamValues> for Vec<f32> {
+	fn from(values: ParamValues) -> Self {
+		values.0.to_vec()
+	}
+}
 
 impl ParamValues {
 	pub fn defaults(specs: &[ParamSpec]) -> Self {

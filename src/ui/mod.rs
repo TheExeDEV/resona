@@ -1,6 +1,7 @@
 pub mod actions;
 pub mod browser;
 pub mod channel_rack;
+pub mod eq_graph;
 pub mod icons;
 pub mod inspector;
 pub mod keymap;

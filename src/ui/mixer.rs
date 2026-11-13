@@ -25,6 +25,7 @@ struct StripChange {
 	pan: Option<f32>,
 	muted: Option<bool>,
 	solo: Option<bool>,
+	clear_effects: bool,
 }
 
 pub fn show(ui: &mut Ui, studio: &mut Studio<'_>) {
@@ -65,6 +66,10 @@ fn master_strip(ui: &mut Ui, studio: &mut Studio<'_>) {
 		studio.project.set_mixer_target(target);
 	}
 
+	if change.clear_effects {
+		clear_effects(studio, target);
+	}
+
 	if let Some(gain_db) = change.gain_db {
 		studio.project.set_master_gain_db(gain_db, studio.commands);
 	}
@@ -101,6 +106,10 @@ fn channel_strip(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) {
 		studio.project.select(index);
 	}
 
+	if change.clear_effects {
+		clear_effects(studio, target);
+	}
+
 	if let Some(gain_db) = change.gain_db {
 		studio.project.set_gain_db(index, gain_db, studio.commands);
 	}
@@ -135,9 +144,50 @@ fn strip(ui: &mut Ui, theme: &Theme, view: &StripView<'_>, meters: &mut [LevelMe
 			ui.vertical_centered(|ui| {
 				let title = ui.selectable_label(view.selected, RichText::new(view.name).strong());
 
-				if title.clicked() {
+				if title.clicked() || title.secondary_clicked() {
 					change.select = true;
 				}
+
+				title
+					.on_hover_text("Click to edit effects, right-click for options")
+					.context_menu(|ui| {
+						ui.label(RichText::new(view.name).strong());
+						ui.separator();
+
+						if let Some(muted) = view.muted
+							&& ui.button(if muted { "Unmute" } else { "Mute" }).clicked()
+						{
+							change.muted = Some(!muted);
+							ui.close();
+						}
+
+						if let Some(solo) = view.solo
+							&& ui.button(if solo { "Unsolo" } else { "Solo" }).clicked()
+						{
+							change.solo = Some(!solo);
+							ui.close();
+						}
+
+						if ui.button("Reset volume").clicked() {
+							change.gain_db = Some(0.0);
+							ui.close();
+						}
+
+						if view.pan.is_some() && ui.button("Center pan").clicked() {
+							change.pan = Some(0.0);
+							ui.close();
+						}
+
+						ui.separator();
+
+						if ui
+							.add_enabled(view.inserts > 0, egui::Button::new("Remove all effects"))
+							.clicked()
+						{
+							change.clear_effects = true;
+							ui.close();
+						}
+					});
 
 				ui.horizontal(|ui| {
 					for meter in meters.iter_mut() {
@@ -204,4 +254,10 @@ fn strip(ui: &mut Ui, theme: &Theme, view: &StripView<'_>, meters: &mut [LevelMe
 		});
 
 	change
+}
+
+fn clear_effects(studio: &mut Studio<'_>, target: MixerTarget) {
+	while !studio.project.inserts(target).is_empty() {
+		studio.project.remove_insert(target, 0, studio.commands);
+	}
 }

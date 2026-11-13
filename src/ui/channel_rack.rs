@@ -1,7 +1,11 @@
-use eframe::egui::{self, Button, CornerRadius, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, vec2};
+use eframe::egui::{
+	self, Button, CornerRadius, Key, Modifiers, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
+	Ui, vec2,
+};
 
 use super::{CenterTab, Knob, Studio, UiAction};
 use crate::config::GAIN_DB_RANGE;
+use crate::engine::MixerTarget;
 use crate::instruments::InstrumentKind;
 use crate::project::PlayMode;
 
@@ -14,6 +18,13 @@ const MUTE_SIZE: egui::Vec2 = vec2(14.0, 14.0);
 pub fn show(ui: &mut Ui, studio: &mut Studio<'_>) {
 	header(ui, studio);
 	ui.separator();
+
+	if !ui.ctx().egui_wants_keyboard_input()
+		&& let Some(index) = studio.project.selected()
+		&& ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
+	{
+		studio.project.remove_channel(index, studio.commands);
+	}
 
 	ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
 		let mut index = 0;
@@ -86,23 +97,26 @@ fn row(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) -> bool {
 		let name = Button::new(RichText::new(&channel.name).strong())
 			.selected(selected)
 			.min_size(vec2(NAME_WIDTH, ROW_HEIGHT - 6.0));
-		let response = ui.add(name).on_hover_text(channel.kind.label());
+		let response = ui.add(name).on_hover_text(format!(
+			"{} · double-click for the piano roll, right-click for options",
+			channel.kind.label()
+		));
 
-		if response.clicked() {
+		if response.clicked() || response.secondary_clicked() {
 			studio.project.select(index);
 		}
 
 		if response.double_clicked() {
-			studio.project.select(index);
 			studio.actions.push(UiAction::ShowTab(CenterTab::PianoRoll));
 		}
 
-		steps(ui, studio, index);
+		response.context_menu(|ui| {
+			if channel_menu(ui, studio, index) {
+				keep = false;
+			}
+		});
 
-		if ui.small_button("x").on_hover_text("Remove channel").clicked() {
-			studio.project.remove_channel(index, studio.commands);
-			keep = false;
-		}
+		steps(ui, studio, index);
 	});
 
 	keep
@@ -210,4 +224,75 @@ fn steps(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) {
 	}
 
 	response.on_hover_text("Left-click or drag to add steps, right-click or drag to erase");
+}
+
+fn channel_menu(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) -> bool {
+	let Some(channel) = studio.project.channel(index).cloned() else {
+		ui.close();
+
+		return false;
+	};
+
+	ui.label(RichText::new(channel.kind.label()).weak());
+
+	let mut name = channel.name.clone();
+	if ui
+		.add(TextEdit::singleline(&mut name).desired_width(160.0))
+		.changed()
+	{
+		studio.project.rename_channel(index, name);
+	}
+
+	ui.separator();
+
+	if ui.button("Open in piano roll").clicked() {
+		studio.actions.push(UiAction::ShowTab(CenterTab::PianoRoll));
+		ui.close();
+	}
+
+	if let Some(sample) = &channel.sample
+		&& ui.button("Edit sound in sound editor").clicked()
+	{
+		studio.actions.push(UiAction::EditClip {
+			clip: sample.clone(),
+			name: channel.name.clone(),
+		});
+		ui.close();
+	}
+
+	if ui.button("Show mixer effects").clicked() {
+		studio
+			.project
+			.set_mixer_target(MixerTarget::Channel(channel.slot));
+		ui.close();
+	}
+
+	if ui.button(if channel.muted { "Unmute" } else { "Mute" }).clicked() {
+		studio.project.set_muted(index, !channel.muted, studio.commands);
+		ui.close();
+	}
+
+	if ui.button(if channel.solo { "Unsolo" } else { "Solo" }).clicked() {
+		studio.project.set_solo(index, !channel.solo, studio.commands);
+		ui.close();
+	}
+
+	if ui.button("Clear steps").clicked() {
+		studio.project.clear_notes(index, studio.commands);
+		ui.close();
+	}
+
+	ui.separator();
+
+	if ui
+		.add(Button::new("Delete channel").shortcut_text("Del"))
+		.clicked()
+	{
+		studio.project.remove_channel(index, studio.commands);
+		ui.close();
+
+		return true;
+	}
+
+	false
 }

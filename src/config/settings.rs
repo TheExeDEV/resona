@@ -227,6 +227,13 @@ pub struct ThemeSettings {
 	pub playhead: Rgb,
 	pub song_playhead: Rgb,
 	pub palette: Vec<Rgb>,
+	pub background: Rgb,
+	pub panel: Rgb,
+	pub window: Rgb,
+	pub stripe: Rgb,
+	pub widget: Rgb,
+	pub widget_hovered: Rgb,
+	pub corner_radius: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -258,7 +265,7 @@ impl Settings {
 				settings
 			}
 			Err(error) => {
-				log::warn!("{} — using defaults: {error}", path.display());
+				log::warn!("{} - using defaults: {error}", path.display());
 
 				Self::default()
 			}
@@ -535,6 +542,13 @@ impl Default for ThemeSettings {
 			selection: Rgb::new(0x2E, 0x5A, 0x88),
 			playhead: Rgb::new(0xFF, 0xFF, 0xFF),
 			song_playhead: Rgb::new(0x8B, 0xE0, 0x3C),
+			background: Rgb::new(0x0A, 0x0A, 0x0A),
+			panel: Rgb::new(0x1B, 0x1B, 0x1B),
+			window: Rgb::new(0x1B, 0x1B, 0x1B),
+			stripe: Rgb::new(0x20, 0x20, 0x20),
+			widget: Rgb::new(0x32, 0x32, 0x32),
+			widget_hovered: Rgb::new(0x40, 0x40, 0x40),
+			corner_radius: 2,
 			palette: vec![
 				Rgb::new(0xB0, 0x5C, 0x8E),
 				Rgb::new(0x5E, 0x7D, 0x9C),

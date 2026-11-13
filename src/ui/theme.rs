@@ -20,6 +20,13 @@ pub struct Theme {
 	pub playhead: Color32,
 	pub song_playhead: Color32,
 	pub palette: [Color32; PALETTE_SIZE],
+	pub background: Color32,
+	pub panel: Color32,
+	pub window: Color32,
+	pub stripe: Color32,
+	pub widget: Color32,
+	pub widget_hovered: Color32,
+	pub corner_radius: u8,
 }
 
 pub const PALETTE_SIZE: usize = 12;
@@ -43,6 +50,13 @@ impl Theme {
 			playhead: color(settings.playhead),
 			song_playhead: color(settings.song_playhead),
 			palette: palette(&settings.palette, settings.accent),
+			background: color(settings.background),
+			panel: color(settings.panel),
+			window: color(settings.window),
+			stripe: color(settings.stripe),
+			widget: color(settings.widget),
+			widget_hovered: color(settings.widget_hovered),
+			corner_radius: settings.corner_radius,
 		}
 	}
 

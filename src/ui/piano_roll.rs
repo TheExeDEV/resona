@@ -1,11 +1,11 @@
 use eframe::egui::{
-	Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Rect, RichText, ScrollArea, Sense,
-	Stroke, StrokeKind, Ui, pos2, vec2,
+	self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Modifiers, PointerButton, Rect, RichText,
+	ScrollArea, Sense, Slider, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use super::Studio;
 use crate::dsp::units::{NoteName, SEMITONES_PER_OCTAVE};
-use crate::engine::{EngineCommand, Note};
+use crate::engine::{EngineCommand, Note, frames_per_beat};
 use crate::project::PlayMode;
 
 const KEY_COLUMN_WIDTH: f32 = 48.0;
@@ -24,6 +24,8 @@ pub struct PianoRollState {
 	pub note_length: u32,
 	drag: Option<NoteDrag>,
 	preview: Option<u8>,
+	selected: Option<usize>,
+	menu: Option<usize>,
 }
 
 impl Default for PianoRollState {
@@ -32,6 +34,8 @@ impl Default for PianoRollState {
 			note_length: 1,
 			drag: None,
 			preview: None,
+			selected: None,
+			menu: None,
 		}
 	}
 }
@@ -152,7 +156,7 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index:
 		return;
 	};
 
-	for note in studio.project.pattern().notes(slot) {
+	for (note_index, note) in studio.project.pattern().notes(slot).iter().enumerate() {
 		if note.key < lowest || note.key > highest {
 			continue;
 		}
@@ -164,25 +168,31 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index:
 			vec2(width - 2.0, row_height - 2.0),
 		);
 
-		painter.rect_filled(note_rect, CornerRadius::same(2), theme.note);
-		painter.rect_stroke(
-			note_rect,
-			CornerRadius::same(2),
-			Stroke::new(1.0, theme.note.gamma_multiply(0.5)),
-			StrokeKind::Inside,
-		);
+		let fill = theme
+			.background
+			.lerp_to_gamma(theme.note, 0.45 + 0.55 * note.velocity.clamp(0.0, 1.0));
+		let outline = if state.selected == Some(note_index) {
+			Stroke::new(2.0, Color32::WHITE)
+		} else {
+			Stroke::new(1.0, theme.note.gamma_multiply(0.5))
+		};
+
+		painter.rect_filled(note_rect, CornerRadius::same(2), fill);
+		painter.rect_stroke(note_rect, CornerRadius::same(2), outline, StrokeKind::Inside);
 	}
 
-	if let Some(step) = studio
-		.status
-		.step
-		.filter(|_| studio.project.mode() == PlayMode::Pattern)
+	if studio.project.mode() == PlayMode::Pattern
+		&& studio.status.sample_rate > 0.0
+		&& (studio.status.playing || studio.status.playhead_frames > 0)
 	{
-		let x = grid_left + (step as f32 + 0.5) * step_width;
+		let step_frames = frames_per_beat(studio.status.sample_rate, studio.project.tempo_bpm())
+			/ f64::from(steps_per_beat.max(1));
+		let position = (studio.status.playhead_frames as f64 / step_frames) % f64::from(steps.max(1));
+		let x = grid_left + position as f32 * step_width;
 
 		painter.line_segment(
 			[pos2(x, rect.top()), pos2(x, rect.bottom())],
-			Stroke::new(2.0, theme.playhead),
+			Stroke::new(2.0, theme.song_playhead),
 		);
 	}
 
@@ -217,6 +227,7 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index:
 			preview(studio, slot, key, state);
 		} else if let Some(note_index) = hovered_note {
 			let note = studio.project.pattern().notes(slot)[note_index];
+			state.selected = Some(note_index);
 			state.drag = Some(if near_edge {
 				NoteDrag::Resize { note: note_index }
 			} else {
@@ -236,13 +247,13 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index:
 			};
 
 			studio.project.add_note(index, note, studio.commands);
-			state.drag = studio
+			state.selected = studio
 				.project
 				.pattern()
 				.notes(slot)
 				.iter()
-				.position(|existing| existing.start == step && existing.key == key)
-				.map(|note| NoteDrag::Move { note, grab_steps: 0 });
+				.position(|existing| existing.start == step && existing.key == key);
+			state.drag = state.selected.map(|note| NoteDrag::Move { note, grab_steps: 0 });
 			preview(studio, slot, key, state);
 		}
 	}
@@ -253,13 +264,23 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index:
 		drag_note(studio, state, index, slot, drag, step, key, steps);
 	}
 
-	if ui.input(|input| input.pointer.secondary_down())
-		&& !on_keys
-		&& rect.contains(pointer)
-		&& let Some(note_index) = hovered_note
+	if response.secondary_clicked() {
+		state.menu = hovered_note;
+
+		if hovered_note.is_some() {
+			state.selected = hovered_note;
+		}
+	}
+
+	if !ui.ctx().egui_wants_keyboard_input()
+		&& let Some(note_index) = state.selected
+		&& ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
 	{
 		studio.project.remove_note(index, note_index, studio.commands);
+		state.selected = None;
 	}
+
+	note_menu(&response, studio, state, index, slot, steps);
 
 	if !ui.input(|input| input.pointer.primary_down()) {
 		state.drag = None;
@@ -267,7 +288,7 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index:
 	}
 
 	response.on_hover_text(
-		"Left-click to add a note, drag to move, drag the right edge to resize, right-click to delete. 		Click the keys to listen.",
+		"Left-click to add or select a note, drag to move, drag the right edge to resize, Del to delete, right-click for options. Click the keys to listen.",
 	);
 }
 
@@ -340,4 +361,77 @@ fn stop_preview(studio: &mut Studio<'_>, slot: usize, state: &mut PianoRollState
 	if let Some(note) = state.preview.take() {
 		studio.commands.push(EngineCommand::NoteOff { slot, note });
 	}
+}
+
+fn note_menu(
+	response: &egui::Response,
+	studio: &mut Studio<'_>,
+	state: &mut PianoRollState,
+	index: usize,
+	slot: usize,
+	steps: u32,
+) {
+	response.context_menu(|ui| {
+		let Some(note_index) = state.menu else {
+			ui.label(RichText::new("Right-click a note for its options").weak());
+
+			return;
+		};
+
+		let Some(note) = studio.project.pattern().notes(slot).get(note_index).copied() else {
+			ui.close();
+
+			return;
+		};
+
+		ui.label(RichText::new(format!("{} · step {}", NoteName(note.key), note.start + 1)).strong());
+		ui.separator();
+
+		let mut velocity = note.velocity;
+		if ui
+			.add(Slider::new(&mut velocity, 0.0..=1.0).text("Velocity"))
+			.changed()
+		{
+			studio
+				.project
+				.update_note(index, note_index, Note { velocity, ..note }, studio.commands);
+		}
+
+		ui.menu_button("Length", |ui| {
+			for length in NOTE_LENGTHS {
+				if ui.button(format!("{length} steps")).clicked() {
+					let length = length.min(steps.saturating_sub(note.start)).max(1);
+					studio
+						.project
+						.update_note(index, note_index, Note { length, ..note }, studio.commands);
+					state.note_length = length;
+					ui.close();
+				}
+			}
+		});
+
+		if ui.button("Duplicate after").clicked() {
+			if note.end() < steps {
+				studio.project.add_note(
+					index,
+					Note {
+						start: note.end(),
+						..note
+					},
+					studio.commands,
+				);
+			}
+
+			ui.close();
+		}
+
+		ui.separator();
+
+		if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
+			studio.project.remove_note(index, note_index, studio.commands);
+			state.selected = None;
+			state.menu = None;
+			ui.close();
+		}
+	});
 }

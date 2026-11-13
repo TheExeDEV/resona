@@ -62,7 +62,7 @@ impl AudioInput {
 		};
 
 		log::info!(
-			"audio input: {} — {} Hz, {} ch",
+			"audio input: {} - {} Hz, {} ch",
 			info.device_name,
 			info.sample_rate,
 			info.channels

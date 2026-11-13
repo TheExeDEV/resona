@@ -1,4 +1,6 @@
-use eframe::egui::{self, Color32, ComboBox, DragValue, RichText, Slider, TextEdit, Ui, vec2};
+use eframe::egui::{
+	self, Color32, ComboBox, CornerRadius, DragValue, Frame, Margin, RichText, Slider, TextEdit, Ui, vec2,
+};
 
 use super::icons::{Icon, icon_button};
 use super::{Meters, Studio, Theme, UiAction};
@@ -30,7 +32,9 @@ pub fn show(ui: &mut Ui, studio: &mut Studio<'_>) {
 		ui.separator();
 		position_display(ui, studio.project, studio.status, studio.theme);
 		ui.separator();
-		tempo_control(ui, studio.project, studio.commands);
+		lcd(ui, studio.theme, |ui| {
+			tempo_control(ui, studio.project, studio.commands)
+		});
 		pattern_picker(ui, studio.project, studio.commands);
 		metronome_toggle(ui, studio.settings, studio.commands);
 		ui.separator();
@@ -113,13 +117,29 @@ fn position_display(ui: &mut Ui, project: &Project, status: &TransportStatus, th
 		0.0
 	};
 
-	ui.label(
-		RichText::new(position.to_string())
-			.monospace()
-			.size(POSITION_FONT_SIZE)
-			.color(theme.accent),
-	);
-	ui.label(RichText::new(format_clock(seconds)).monospace().weak());
+	lcd(ui, theme, |ui| {
+		ui.label(
+			RichText::new(position.to_string())
+				.monospace()
+				.size(POSITION_FONT_SIZE)
+				.color(theme.accent),
+		);
+		ui.label(
+			RichText::new(format_clock(seconds))
+				.monospace()
+				.color(theme.accent.gamma_multiply(0.6)),
+		);
+	});
+}
+
+fn lcd(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui)) {
+	Frame::new()
+		.fill(theme.background)
+		.corner_radius(CornerRadius::same(theme.corner_radius))
+		.inner_margin(Margin::symmetric(10, 2))
+		.show(ui, |ui| {
+			ui.horizontal_centered(add_contents);
+		});
 }
 
 fn tempo_control(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {

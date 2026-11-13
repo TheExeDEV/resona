@@ -27,7 +27,7 @@ all = { level = "warn", priority = -1 }
 
 [package]
 name = "resona"
-description = "Resona — a lightweight cross-platform digital audio workstation"
+description = "Resona - a lightweight cross-platform digital audio workstation"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -58,6 +58,9 @@ thiserror.workspace = true
 log.workspace = true
 serde_json.workspace = true
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[profile.dev]
+opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
