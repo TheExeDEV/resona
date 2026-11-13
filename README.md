@@ -11,20 +11,35 @@ very little CPU and memory, and works the same on Windows, macOS and Linux.
 
 ## Features
 
+- **Start screen.** Create a project from a template, open one, or pick from
+  recent projects, much like a photo editor's welcome screen.
+- **Projects.** Save and load `.resona` projects; recorded and imported sounds
+  are stored next to the project in a `samples` folder. Unsaved changes are
+  never lost silently.
 - **Studio workspace.** Opens full screen with a menu bar, transport toolbar,
-  browser, channel rack, piano roll, sound editor, mixer and inspector.
-- **Channel rack.** Synth, kick, snare, hi-hat, clap and sampler channels with a
-  step sequencer, per-channel volume, pan, mute and solo.
+  browser, playlist, channel rack, piano roll, sound editor, mixer and inspector.
+- **Playlist.** Colored tracks with a bar ruler and a song playhead. Paint
+  pattern clips and audio clips, drag to move, drag the edge to resize,
+  right-click to delete, mute tracks, zoom and scroll. `PAT`/`SONG` switches
+  between looping a pattern and playing the arrangement.
+- **Channel rack and patterns.** Synth, kick, snare, hi-hat, clap and sampler
+  channels with a step sequencer; any number of patterns, each with its own
+  notes and length.
 - **Piano roll.** Notes with pitch and length for every channel; the step
   sequencer and the piano roll edit the same pattern.
+- **Settings.** Output device, sample rate and buffer size applied without a
+  restart, microphone choice with a live level test, project defaults, sample
+  folders and the accent color.
 - **Mixer and effects.** Every channel and the master bus has a chain of up to
   eight inserts: filter, three-band equalizer, compressor, distortion, delay
   and reverb, each with knobs, bypass and reordering.
 - **Recorder and sound editor.** Record from the microphone, then trim, delete,
   silence, normalize, reverse, fade, change gain, invert or apply any effect
-  offline, with undo. Open and save WAV files, preview the selection and send
-  the result to the channel rack as a sampler.
-- **Export.** Render the pattern to a 16-bit, 24-bit or 32-bit float WAV file.
+  offline, with undo and redo, a time ruler, a stereo view, a context menu and
+  shortcuts. Open and save WAV files, preview the selection and send the result
+  to the project as a sampler channel and a playlist clip.
+- **Export.** Render the pattern or the whole song to a 16-bit, 24-bit or
+  32-bit float WAV file.
 - **Real-time audio engine.** The audio thread never allocates, locks or
   blocks. Commands travel through a lock-free queue, replaced effects and
   samples are sent back to be freed on the interface thread, and meters, the
@@ -102,9 +117,10 @@ src/
   effects/         filter, equalizer, compressor, distortion, delay, reverb
   engine/          real-time renderer, channels, inserts, sequencer, telemetry
   instruments/     synth, drums, sampler, metronome
-  project/         channels, patterns and effect chains edited by the UI
+  project/         channels, patterns, playlist, song compiler, project files
   sound/           audio clips, WAV files, editing operations, waveform summary
-  ui/              menu, toolbar, browser, rack, piano roll, mixer, editor
+  ui/              start screen, menu, toolbar, browser, playlist, rack,
+                   piano roll, mixer, sound editor
 tests/             integration tests, kept apart from the sources
 installer/         Resona Installer (separate crate) and install scripts
 .github/workflows/ CI and release builds
@@ -168,8 +184,10 @@ layout works with any keyboard language.
 - [x] **Mixer:** volume, pan, mute, solo and eight insert effects per track
 - [x] **Recorder and sound editor:** microphone recording, editing, undo, WAV
 - [x] **Installer:** detects the platform, installs, updates and removes
-- [ ] **Playlist:** arrange patterns and audio clips into a song, automation
-- [ ] **Projects:** save and load, undo and redo across the whole project
+- [x] **Playlist:** arrange patterns and audio clips into a song
+- [x] **Projects:** save and load, start screen, recent projects
+- [x] **Settings:** audio devices, microphone test, project defaults
+- [ ] **Automation clips** and undo and redo across the whole project
 - [ ] **More formats:** FLAC, MP3 and OGG import, resampling on load
 - [ ] **More instruments and effects:** multi-oscillator synth, chorus, limiter
 - [ ] **Plugins:** CLAP hosting, then VST3

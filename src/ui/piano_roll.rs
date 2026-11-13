@@ -1,24 +1,38 @@
 use eframe::egui::{
-	Align2, Color32, CornerRadius, FontId, Rect, RichText, ScrollArea, Sense, Stroke, StrokeKind, Ui, pos2,
-	vec2,
+	Align2, Color32, CornerRadius, CursorIcon, FontId, PointerButton, Rect, RichText, ScrollArea, Sense,
+	Stroke, StrokeKind, Ui, pos2, vec2,
 };
 
 use super::Studio;
 use crate::dsp::units::{NoteName, SEMITONES_PER_OCTAVE};
-use crate::engine::Note;
+use crate::engine::{EngineCommand, Note};
+use crate::project::PlayMode;
 
 const KEY_COLUMN_WIDTH: f32 = 48.0;
 const NOTE_LENGTHS: [u32; 6] = [1, 2, 3, 4, 8, 16];
 const LABEL_FONT: f32 = 10.0;
+const RESIZE_HANDLE: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoteDrag {
+	Move { note: usize, grab_steps: u32 },
+	Resize { note: usize },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PianoRollState {
 	pub note_length: u32,
+	drag: Option<NoteDrag>,
+	preview: Option<u8>,
 }
 
 impl Default for PianoRollState {
 	fn default() -> Self {
-		Self { note_length: 1 }
+		Self {
+			note_length: 1,
+			drag: None,
+			preview: None,
+		}
 	}
 }
 
@@ -63,7 +77,7 @@ fn header(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, inde
 	});
 }
 
-fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &PianoRollState, index: usize) {
+fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PianoRollState, index: usize) {
 	let lowest = studio.settings.ui.piano_roll_lowest_note;
 	let highest = studio.settings.ui.piano_roll_highest_note;
 	let row_height = studio.settings.ui.piano_roll_row_height;
@@ -76,7 +90,7 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &PianoRollState, index: usi
 		KEY_COLUMN_WIDTH + step_width * steps as f32,
 		row_height * rows as f32,
 	);
-	let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+	let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
 	let painter = ui.painter_at(rect);
 	let theme = *studio.theme;
 	let grid_left = rect.left() + KEY_COLUMN_WIDTH;
@@ -134,11 +148,11 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &PianoRollState, index: usi
 		);
 	}
 
-	let Some(channel) = studio.project.channel(index) else {
+	let Some(slot) = studio.project.channel(index).map(|channel| channel.slot) else {
 		return;
 	};
 
-	for note in &channel.notes {
+	for note in studio.project.pattern().notes(slot) {
 		if note.key < lowest || note.key > highest {
 			continue;
 		}
@@ -159,7 +173,11 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &PianoRollState, index: usi
 		);
 	}
 
-	if let Some(step) = studio.status.step {
+	if let Some(step) = studio
+		.status
+		.step
+		.filter(|_| studio.project.mode() == PlayMode::Pattern)
+	{
 		let x = grid_left + (step as f32 + 0.5) * step_width;
 
 		painter.line_segment(
@@ -168,34 +186,158 @@ fn grid(ui: &mut Ui, studio: &mut Studio<'_>, state: &PianoRollState, index: usi
 		);
 	}
 
-	if response.clicked()
-		&& let Some(position) = response.interact_pointer_pos()
-		&& position.x >= grid_left
-	{
-		let step = ((position.x - grid_left) / step_width) as u32;
-		let row = ((position.y - rect.top()) / row_height) as u32;
-		let key = highest.saturating_sub(row.min(u32::from(highest - lowest)) as u8);
+	let Some(pointer) = response.interact_pointer_pos().or_else(|| response.hover_pos()) else {
+		return;
+	};
 
-		if step < steps {
-			let existing = channel
-				.notes_at(step, key)
-				.map(|(note_index, _)| note_index)
-				.next();
+	let step = ((pointer.x - grid_left).max(0.0) / step_width) as u32;
+	let row = ((pointer.y - rect.top()).max(0.0) / row_height) as u32;
+	let key = highest.saturating_sub(row.min(u32::from(highest - lowest)) as u8);
+	let on_keys = pointer.x < grid_left;
+	let hovered_note = (!on_keys)
+		.then(|| studio.project.pattern().note_at(slot, step, key))
+		.flatten();
+	let near_edge = hovered_note.is_some_and(|note_index| {
+		let note = studio.project.pattern().notes(slot)[note_index];
+		let right = grid_left + note.end() as f32 * step_width;
+
+		pointer.x >= right - RESIZE_HANDLE
+	});
+
+	if state.drag.is_none() && hovered_note.is_some() {
+		ui.ctx().set_cursor_icon(if near_edge {
+			CursorIcon::ResizeHorizontal
+		} else {
+			CursorIcon::Grab
+		});
+	}
+
+	if response.drag_started_by(PointerButton::Primary) || response.clicked_by(PointerButton::Primary) {
+		if on_keys {
+			preview(studio, slot, key, state);
+		} else if let Some(note_index) = hovered_note {
+			let note = studio.project.pattern().notes(slot)[note_index];
+			state.drag = Some(if near_edge {
+				NoteDrag::Resize { note: note_index }
+			} else {
+				NoteDrag::Move {
+					note: note_index,
+					grab_steps: step.saturating_sub(note.start),
+				}
+			});
+			preview(studio, slot, note.key, state);
+		} else if step < steps {
 			let velocity = studio.project.default_velocity();
+			let note = Note {
+				start: step,
+				length: state.note_length.min(steps - step).max(1),
+				key,
+				velocity,
+			};
 
-			match existing {
-				Some(note_index) => studio.project.remove_note(index, note_index, studio.commands),
-				None => studio.project.add_note(
-					index,
-					Note {
-						start: step,
-						length: state.note_length.min(steps - step),
-						key,
-						velocity,
-					},
-					studio.commands,
-				),
+			studio.project.add_note(index, note, studio.commands);
+			state.drag = studio
+				.project
+				.pattern()
+				.notes(slot)
+				.iter()
+				.position(|existing| existing.start == step && existing.key == key)
+				.map(|note| NoteDrag::Move { note, grab_steps: 0 });
+			preview(studio, slot, key, state);
+		}
+	}
+
+	if response.dragged_by(PointerButton::Primary)
+		&& let Some(drag) = state.drag
+	{
+		drag_note(studio, state, index, slot, drag, step, key, steps);
+	}
+
+	if ui.input(|input| input.pointer.secondary_down())
+		&& !on_keys
+		&& rect.contains(pointer)
+		&& let Some(note_index) = hovered_note
+	{
+		studio.project.remove_note(index, note_index, studio.commands);
+	}
+
+	if !ui.input(|input| input.pointer.primary_down()) {
+		state.drag = None;
+		stop_preview(studio, slot, state);
+	}
+
+	response.on_hover_text(
+		"Left-click to add a note, drag to move, drag the right edge to resize, right-click to delete. 		Click the keys to listen.",
+	);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drag_note(
+	studio: &mut Studio<'_>,
+	state: &mut PianoRollState,
+	index: usize,
+	slot: usize,
+	drag: NoteDrag,
+	step: u32,
+	key: u8,
+	steps: u32,
+) {
+	let note_index = match drag {
+		NoteDrag::Move { note, .. } | NoteDrag::Resize { note } => note,
+	};
+
+	let Some(current) = studio.project.pattern().notes(slot).get(note_index).copied() else {
+		state.drag = None;
+
+		return;
+	};
+
+	let updated = match drag {
+		NoteDrag::Move { grab_steps, .. } => {
+			let start = step
+				.saturating_sub(grab_steps)
+				.min(steps.saturating_sub(current.length.max(1)));
+
+			Note {
+				start,
+				key,
+				..current
 			}
 		}
+		NoteDrag::Resize { .. } => {
+			let length = (step + 1)
+				.saturating_sub(current.start)
+				.clamp(1, steps - current.start);
+			state.note_length = length;
+
+			Note { length, ..current }
+		}
+	};
+
+	if updated != current {
+		if updated.key != current.key {
+			stop_preview(studio, slot, state);
+			preview(studio, slot, updated.key, state);
+		}
+
+		studio
+			.project
+			.update_note(index, note_index, updated, studio.commands);
+	}
+}
+
+fn preview(studio: &mut Studio<'_>, slot: usize, key: u8, state: &mut PianoRollState) {
+	stop_preview(studio, slot, state);
+	studio.commands.push(EngineCommand::NoteOn {
+		slot,
+		note: key,
+		velocity: studio.project.default_velocity(),
+	});
+	state.preview = Some(key);
+}
+
+fn stop_preview(studio: &mut Studio<'_>, slot: usize, state: &mut PianoRollState) {
+	if let Some(note) = state.preview.take() {
+		studio.commands.push(EngineCommand::NoteOff { slot, note });
 	}
 }

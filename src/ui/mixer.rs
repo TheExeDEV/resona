@@ -2,8 +2,7 @@ use eframe::egui::{self, Frame, Margin, RichText, ScrollArea, Slider, Ui, vec2};
 
 use super::{Knob, LevelMeter, Studio, Theme};
 use crate::config::GAIN_DB_RANGE;
-use crate::dsp::units::db_to_gain;
-use crate::engine::{EngineCommand, MixerTarget};
+use crate::engine::MixerTarget;
 
 const STRIP_WIDTH: f32 = 78.0;
 const METER_SIZE: egui::Vec2 = vec2(8.0, 130.0);
@@ -54,7 +53,7 @@ fn master_strip(ui: &mut Ui, studio: &mut Studio<'_>) {
 		name: "Master",
 		selected: studio.project.mixer_target() == target,
 		inserts: studio.project.inserts(target).len(),
-		gain_db: studio.settings.engine.master_gain_db,
+		gain_db: studio.project.master_gain_db(),
 		pan: None,
 		muted: None,
 		solo: None,
@@ -67,10 +66,7 @@ fn master_strip(ui: &mut Ui, studio: &mut Studio<'_>) {
 	}
 
 	if let Some(gain_db) = change.gain_db {
-		studio.settings.engine.master_gain_db = gain_db;
-		studio
-			.commands
-			.push(EngineCommand::SetMasterGain(db_to_gain(gain_db)));
+		studio.project.set_master_gain_db(gain_db, studio.commands);
 	}
 }
 

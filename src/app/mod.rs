@@ -4,6 +4,7 @@ mod recorder;
 mod resona_app;
 mod run;
 mod session;
+mod settings_window;
 mod windows;
 
 pub use note_input::NoteInput;

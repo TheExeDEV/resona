@@ -18,7 +18,11 @@ pub struct Theme {
 	pub waveform: Color32,
 	pub selection: Color32,
 	pub playhead: Color32,
+	pub song_playhead: Color32,
+	pub palette: [Color32; PALETTE_SIZE],
 }
+
+pub const PALETTE_SIZE: usize = 12;
 
 impl Theme {
 	pub fn from_settings(settings: &ThemeSettings) -> Self {
@@ -37,6 +41,8 @@ impl Theme {
 			waveform: color(settings.waveform),
 			selection: color(settings.selection),
 			playhead: color(settings.playhead),
+			song_playhead: color(settings.song_playhead),
+			palette: palette(&settings.palette, settings.accent),
 		}
 	}
 
@@ -49,6 +55,10 @@ impl Theme {
 		visuals.widgets.active.bg_fill = self.accent.gamma_multiply(0.8);
 
 		context.set_visuals(visuals);
+	}
+
+	pub fn palette_color(&self, index: usize) -> Color32 {
+		self.palette[index % PALETTE_SIZE]
 	}
 
 	pub fn meter_color(&self, level_db: f32) -> Color32 {
@@ -64,4 +74,16 @@ impl Theme {
 
 fn color(rgb: Rgb) -> Color32 {
 	Color32::from_rgb(rgb.red, rgb.green, rgb.blue)
+}
+
+fn palette(colors: &[Rgb], fallback: Rgb) -> [Color32; PALETTE_SIZE] {
+	std::array::from_fn(|index| {
+		let rgb = if colors.is_empty() {
+			fallback
+		} else {
+			colors[index % colors.len()]
+		};
+
+		color(rgb)
+	})
 }

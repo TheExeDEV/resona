@@ -10,10 +10,13 @@ pub mod menu_bar;
 pub mod meters;
 pub mod mixer;
 pub mod piano_roll;
+pub mod playlist;
 pub mod sound_editor;
+pub mod start_screen;
 pub mod status_bar;
 pub mod theme;
 pub mod toolbar;
+pub mod widgets;
 
 pub use actions::{CenterTab, UiAction, Window};
 pub use keymap::Keymap;

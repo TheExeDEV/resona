@@ -2,17 +2,66 @@ use std::collections::VecDeque;
 use std::ops::Range;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, ComboBox, CornerRadius, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{
+	self, Align2, Button, CollapsingHeader, Color32, ComboBox, CornerRadius, FontId, Key, Modifiers, Rect,
+	RichText, ScrollArea, Sense, Slider, Stroke, TextEdit, Ui, pos2, vec2,
+};
 
+use super::icons::{Icon, icon_button};
 use super::inspector::param_control;
-use super::{Studio, UiAction};
+use super::widgets::{wide_button, wide_button_enabled};
+use super::{Studio, Theme, UiAction};
 use crate::config::EditorSettings;
+use crate::dsp::units::gain_to_db;
 use crate::effects::{EffectKind, ParamValues};
 use crate::sound::{AudioClip, WaveformSummary, edit};
 
+const TOOLS_WIDTH: f32 = 210.0;
+const TOOL_BUTTON_HEIGHT: f32 = 24.0;
+const TRANSPORT_BUTTON: egui::Vec2 = vec2(38.0, 30.0);
+const RULER_HEIGHT: f32 = 20.0;
+const LANE_GAP: f32 = 4.0;
 const MIN_WAVEFORM_HEIGHT: f32 = 160.0;
-const ZOOM_STEP: f64 = 1.2;
+const ZOOM_STEP: f64 = 1.25;
 const MIN_VISIBLE_FRAMES: f64 = 64.0;
+const RULER_TICK_SPACING: f32 = 90.0;
+const RECORD_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
+const GAIN_RANGE: std::ops::RangeInclusive<f32> = -24.0..=24.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum EditOp {
+	Trim,
+	Delete,
+	Silence,
+	Normalize,
+	Reverse,
+	Invert,
+	FadeIn,
+	FadeOut,
+	Gain(f32),
+	Effect,
+}
+
+impl EditOp {
+	const fn label(self) -> &'static str {
+		match self {
+			Self::Trim => "Trim to selection",
+			Self::Delete => "Delete selection",
+			Self::Silence => "Silence",
+			Self::Normalize => "Normalize",
+			Self::Reverse => "Reverse",
+			Self::Invert => "Invert polarity",
+			Self::FadeIn => "Fade in",
+			Self::FadeOut => "Fade out",
+			Self::Gain(_) => "Apply gain",
+			Self::Effect => "Apply effect",
+		}
+	}
+
+	const fn needs_selection(self) -> bool {
+		matches!(self, Self::Trim | Self::Delete)
+	}
+}
 
 #[derive(Debug)]
 pub struct SoundEditor {
@@ -24,10 +73,11 @@ pub struct SoundEditor {
 	view_frames: f64,
 	drag_anchor: Option<usize>,
 	undo: VecDeque<Arc<AudioClip>>,
+	redo: Vec<Arc<AudioClip>>,
 	undo_levels: usize,
 	summary_block_frames: usize,
 	normalize_target_db: f32,
-	gain_step_db: f32,
+	gain_db: f32,
 	effect: EffectKind,
 	effect_values: ParamValues,
 	recording_seconds: Option<f64>,
@@ -46,10 +96,11 @@ impl SoundEditor {
 			view_frames: 0.0,
 			drag_anchor: None,
 			undo: VecDeque::new(),
+			redo: Vec::new(),
 			undo_levels: settings.undo_levels,
 			summary_block_frames: settings.summary_block_frames,
 			normalize_target_db: settings.normalize_target_db,
-			gain_step_db: settings.gain_step_db,
+			gain_db: settings.gain_step_db,
 			effect: EffectKind::Filter,
 			effect_values: EffectKind::Filter.default_values(),
 			recording_seconds: None,
@@ -61,6 +112,7 @@ impl SoundEditor {
 		self.name = name.into();
 		self.selection = None;
 		self.undo.clear();
+		self.redo.clear();
 		self.rebuild();
 		self.zoom_to_fit();
 	}
@@ -93,6 +145,7 @@ impl SoundEditor {
 			self.undo.push_back(Arc::clone(&self.clip));
 		}
 
+		self.redo.clear();
 		operation(Arc::make_mut(&mut self.clip));
 		self.rebuild();
 	}
@@ -100,7 +153,19 @@ impl SoundEditor {
 	pub fn undo(&mut self) -> bool {
 		match self.undo.pop_back() {
 			Some(previous) => {
-				self.clip = previous;
+				self.redo.push(std::mem::replace(&mut self.clip, previous));
+				self.rebuild();
+
+				true
+			}
+			None => false,
+		}
+	}
+
+	pub fn redo(&mut self) -> bool {
+		match self.redo.pop() {
+			Some(next) => {
+				self.undo.push_back(std::mem::replace(&mut self.clip, next));
 				self.rebuild();
 
 				true
@@ -113,6 +178,10 @@ impl SoundEditor {
 		!self.undo.is_empty()
 	}
 
+	pub fn can_redo(&self) -> bool {
+		!self.redo.is_empty()
+	}
+
 	fn rebuild(&mut self) {
 		self.summary = WaveformSummary::new(&self.clip, self.summary_block_frames);
 		self.selection = self
@@ -121,8 +190,7 @@ impl SoundEditor {
 			.map(|range| self.clip.clamp_range(range))
 			.filter(|range| !range.is_empty());
 
-		let length = self.clip.len() as f64;
-		if self.view_start + self.view_frames > length {
+		if self.view_start + self.view_frames > self.clip.len() as f64 || self.view_frames <= 0.0 {
 			self.zoom_to_fit();
 		}
 	}
@@ -132,30 +200,121 @@ impl SoundEditor {
 		self.view_frames = (self.clip.len() as f64).max(MIN_VISIBLE_FRAMES);
 	}
 
-	pub fn show(&mut self, ui: &mut Ui, studio: &mut Studio<'_>, preview_frame: Option<u64>) {
-		self.transport_row(ui, studio);
-		self.edit_row(ui);
-		self.effect_row(ui);
-		self.info_row(ui);
-		ui.separator();
-		self.waveform(ui, studio, preview_frame);
+	fn zoom(&mut self, factor: f64, anchor_ratio: f64) {
+		let length = (self.clip.len() as f64).max(MIN_VISIBLE_FRAMES);
+		let anchor = self.view_start + self.view_frames * anchor_ratio;
+
+		self.view_frames = (self.view_frames * factor).clamp(MIN_VISIBLE_FRAMES, length);
+		self.view_start =
+			(anchor - self.view_frames * anchor_ratio).clamp(0.0, (length - self.view_frames).max(0.0));
 	}
 
-	fn transport_row(&mut self, ui: &mut Ui, studio: &mut Studio<'_>) {
-		ui.horizontal_wrapped(|ui| {
-			let recording = self.recording_seconds.is_some();
-			let record_label = if recording { "Stop recording" } else { "Record" };
+	fn run(&mut self, op: EditOp) {
+		let range = self.target_range();
 
-			if ui.button(record_label).clicked() {
+		match op {
+			EditOp::Trim => {
+				self.apply(|clip| *clip = edit::crop(clip, range));
+				self.selection = None;
+				self.zoom_to_fit();
+			}
+			EditOp::Delete => {
+				self.apply(|clip| edit::delete(clip, range));
+				self.selection = None;
+			}
+			EditOp::Silence => self.apply(|clip| edit::silence(clip, range)),
+			EditOp::Normalize => {
+				let target = self.normalize_target_db;
+				self.apply(|clip| edit::normalize(clip, range, target));
+			}
+			EditOp::Reverse => self.apply(|clip| edit::reverse(clip, range)),
+			EditOp::Invert => self.apply(|clip| edit::invert(clip, range)),
+			EditOp::FadeIn => self.apply(|clip| edit::fade_in(clip, range)),
+			EditOp::FadeOut => self.apply(|clip| edit::fade_out(clip, range)),
+			EditOp::Gain(gain_db) => self.apply(|clip| edit::gain(clip, range, gain_db)),
+			EditOp::Effect => {
+				let (kind, values) = (self.effect, self.effect_values);
+				self.apply(|clip| edit::apply_effect(clip, range, kind, &values));
+			}
+		}
+	}
+
+	fn can_run(&self, op: EditOp) -> bool {
+		!self.clip.is_empty() && (!op.needs_selection() || self.selection.is_some())
+	}
+
+	pub fn show(&mut self, ui: &mut Ui, studio: &mut Studio<'_>, preview_frame: Option<u64>) {
+		self.handle_shortcuts(ui);
+		self.top_bar(ui, studio);
+		ui.separator();
+
+		ui.horizontal_top(|ui| {
+			ui.vertical(|ui| {
+				ui.set_width(TOOLS_WIDTH);
+				ScrollArea::vertical()
+					.id_salt("editor_tools")
+					.auto_shrink([false, false])
+					.show(ui, |ui| self.tools(ui, studio));
+			});
+			ui.separator();
+			ui.vertical(|ui| self.waveform(ui, studio.theme, preview_frame));
+		});
+	}
+
+	fn handle_shortcuts(&mut self, ui: &Ui) {
+		if ui.ctx().egui_wants_keyboard_input() {
+			return;
+		}
+
+		let (undo, redo, select_all, delete) = ui.input_mut(|input| {
+			(
+				input.consume_key(Modifiers::COMMAND, Key::Z),
+				input.consume_key(Modifiers::COMMAND, Key::Y)
+					|| input.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+				input.consume_key(Modifiers::COMMAND, Key::A),
+				input.consume_key(Modifiers::NONE, Key::Delete),
+			)
+		});
+
+		if undo {
+			self.undo();
+		}
+
+		if redo {
+			self.redo();
+		}
+
+		if select_all && !self.clip.is_empty() {
+			self.selection = Some(0..self.clip.len());
+		}
+
+		if delete && self.can_run(EditOp::Delete) {
+			self.run(EditOp::Delete);
+		}
+	}
+
+	fn top_bar(&mut self, ui: &mut Ui, studio: &mut Studio<'_>) {
+		ui.horizontal(|ui| {
+			let recording = self.recording_seconds.is_some();
+
+			if icon_button(ui, Icon::Record, TRANSPORT_BUTTON, recording, RECORD_COLOR)
+				.on_hover_text(if recording {
+					"Stop recording"
+				} else {
+					"Record from the microphone"
+				})
+				.clicked()
+			{
 				studio.actions.push(UiAction::ToggleRecording);
 			}
 
-			ui.separator();
-
 			let range = self.target_range();
-			if ui
-				.add_enabled(!self.clip.is_empty(), egui::Button::new("Play"))
+			let playable = !self.clip.is_empty();
+
+			if icon_button(ui, Icon::Play, TRANSPORT_BUTTON, false, studio.theme.accent)
+				.on_hover_text("Play the selection, or the whole sound")
 				.clicked()
+				&& playable
 			{
 				studio.actions.push(UiAction::PreviewEditor {
 					start: range.start,
@@ -163,8 +322,45 @@ impl SoundEditor {
 				});
 			}
 
-			if ui.button("Stop").clicked() {
+			if icon_button(ui, Icon::Stop, TRANSPORT_BUTTON, false, ui.visuals().text_color())
+				.on_hover_text("Stop playback")
+				.clicked()
+			{
 				studio.actions.push(UiAction::StopPreview);
+			}
+
+			ui.separator();
+			self.time_display(ui, studio.theme);
+			ui.separator();
+
+			if ui.button("-").on_hover_text("Zoom out (mouse wheel)").clicked() {
+				self.zoom(ZOOM_STEP, 0.5);
+			}
+
+			if ui.button("+").on_hover_text("Zoom in (mouse wheel)").clicked() {
+				self.zoom(1.0 / ZOOM_STEP, 0.5);
+			}
+
+			if ui.button("Fit").on_hover_text("Show the whole sound").clicked() {
+				self.zoom_to_fit();
+			}
+
+			ui.separator();
+
+			if ui
+				.add_enabled(self.can_undo(), Button::new("Undo"))
+				.on_hover_text("Ctrl+Z")
+				.clicked()
+			{
+				self.undo();
+			}
+
+			if ui
+				.add_enabled(self.can_redo(), Button::new("Redo"))
+				.on_hover_text("Ctrl+Y")
+				.clicked()
+			{
+				self.redo();
 			}
 
 			ui.separator();
@@ -173,25 +369,16 @@ impl SoundEditor {
 				studio.actions.push(UiAction::OpenEditorFile);
 			}
 
-			if ui
-				.add_enabled(!self.clip.is_empty(), egui::Button::new("Save…"))
-				.clicked()
-			{
+			if ui.add_enabled(playable, Button::new("Save…")).clicked() {
 				studio.actions.push(UiAction::SaveEditorFile);
 			}
 
-			if ui
-				.add_enabled(self.can_undo(), egui::Button::new("Undo"))
-				.clicked()
-			{
-				self.undo();
-			}
-
-			ui.separator();
+			let send = Button::new(RichText::new("Send to project").strong())
+				.fill(studio.theme.accent.gamma_multiply(0.6));
 
 			if ui
-				.add_enabled(!self.clip.is_empty(), egui::Button::new("To channel rack"))
-				.on_hover_text("Create a sampler channel that plays this sound")
+				.add_enabled(playable, send)
+				.on_hover_text("Create a sampler channel and an audio clip for the playlist")
 				.clicked()
 			{
 				studio.actions.push(UiAction::SendEditorToRack);
@@ -199,98 +386,111 @@ impl SoundEditor {
 		});
 	}
 
-	fn edit_row(&mut self, ui: &mut Ui) {
-		let enabled = !self.clip.is_empty();
-		let range = self.target_range();
-		let has_selection = self.selection.is_some();
-		let normalize_db = self.normalize_target_db;
-		let gain_db = self.gain_step_db;
+	fn time_display(&self, ui: &mut Ui, theme: &Theme) {
+		let rate = f64::from(self.clip.sample_rate().max(1));
+		let seconds = |frames: usize| frames as f64 / rate;
 
-		ui.add_enabled_ui(enabled, |ui| {
-			ui.horizontal_wrapped(|ui| {
-				if ui
-					.add_enabled(has_selection, egui::Button::new("Trim"))
-					.on_hover_text("Keep only the selection")
-					.clicked()
-				{
-					let kept = range.clone();
-					self.apply(|clip| *clip = edit::crop(clip, kept));
-					self.selection = None;
-					self.zoom_to_fit();
-				}
+		ui.vertical(|ui| {
+			ui.spacing_mut().item_spacing.y = 0.0;
 
-				if ui
-					.add_enabled(has_selection, egui::Button::new("Delete"))
-					.clicked()
-				{
-					let removed = range.clone();
-					self.apply(|clip| edit::delete(clip, removed));
-					self.selection = None;
-				}
+			if let Some(seconds) = self.recording_seconds {
+				ui.label(
+					RichText::new(format!("REC {}", clock(seconds)))
+						.monospace()
+						.strong()
+						.color(RECORD_COLOR),
+				);
+			} else {
+				ui.label(
+					RichText::new(clock(seconds(self.clip.len())))
+						.monospace()
+						.size(16.0)
+						.color(theme.accent),
+				);
+			}
 
-				let mut operation = |label: &str, hint: &str, action: fn(&mut AudioClip, Range<usize>)| {
-					if ui.button(label).on_hover_text(hint).clicked() {
-						let target = range.clone();
-						self.apply(|clip| action(clip, target));
-					}
-				};
+			let detail = match &self.selection {
+				Some(range) => format!(
+					"Selection {} – {} ({})",
+					clock(seconds(range.start)),
+					clock(seconds(range.end)),
+					clock(seconds(range.len()))
+				),
+				None => format!("{} Hz · stereo · no selection", self.clip.sample_rate()),
+			};
 
-				operation("Silence", "Replace with silence", edit::silence);
-				operation("Reverse", "Play backwards", edit::reverse);
-				operation("Fade in", "Fade in linearly", edit::fade_in);
-				operation("Fade out", "Fade out linearly", edit::fade_out);
-				operation("Invert", "Flip polarity", edit::invert);
-
-				if ui
-					.button("Normalize")
-					.on_hover_text(format!("Peak to {normalize_db} dB"))
-					.clicked()
-				{
-					let target = range.clone();
-					self.apply(|clip| edit::normalize(clip, target, normalize_db));
-				}
-
-				if ui.button(format!("+{gain_db} dB")).clicked() {
-					let target = range.clone();
-					self.apply(|clip| edit::gain(clip, target, gain_db));
-				}
-
-				if ui.button(format!("-{gain_db} dB")).clicked() {
-					let target = range.clone();
-					self.apply(|clip| edit::gain(clip, target, -gain_db));
-				}
-
-				ui.separator();
-
-				if ui.button("Select all").clicked() {
-					self.selection = Some(0..self.clip.len());
-				}
-
-				if ui.button("Zoom to fit").clicked() {
-					self.zoom_to_fit();
-				}
-			});
+			ui.label(RichText::new(detail).monospace().small().weak());
 		});
 	}
 
-	fn effect_row(&mut self, ui: &mut Ui) {
-		ui.add_enabled_ui(!self.clip.is_empty(), |ui| {
-			ui.horizontal_wrapped(|ui| {
-				ui.label("Effect");
+	fn tools(&mut self, ui: &mut Ui, studio: &mut Studio<'_>) {
+		let full = vec2(TOOLS_WIDTH - 12.0, TOOL_BUTTON_HEIGHT);
 
-				let previous = self.effect;
-				ComboBox::from_id_salt("editor_effect")
-					.selected_text(self.effect.label())
-					.show_ui(ui, |ui| {
-						for kind in EffectKind::ALL {
-							ui.selectable_value(&mut self.effect, kind, kind.label());
-						}
-					});
+		ui.label(RichText::new("Sound").strong());
+		ui.add(TextEdit::singleline(&mut self.name).desired_width(TOOLS_WIDTH - 12.0));
 
-				if previous != self.effect {
-					self.effect_values = self.effect.default_values();
+		if !self.clip.is_empty() {
+			let peak = gain_to_db(self.clip.peak(0..self.clip.len()));
+			ui.label(RichText::new(format!("Peak {peak:.1} dB")).small().weak());
+		}
+
+		ui.add_space(6.0);
+
+		CollapsingHeader::new("Edit").default_open(true).show(ui, |ui| {
+			for op in [EditOp::Trim, EditOp::Delete, EditOp::Silence] {
+				self.tool_button(ui, op, full);
+			}
+
+			if wide_button(ui, full, "Select all")
+				.on_hover_text("Ctrl+A")
+				.clicked()
+			{
+				self.selection = (!self.clip.is_empty()).then_some(0..self.clip.len());
+			}
+
+			if wide_button(ui, full, "Clear selection").clicked() {
+				self.selection = None;
+			}
+		});
+
+		CollapsingHeader::new("Process")
+			.default_open(true)
+			.show(ui, |ui| {
+				for op in [EditOp::Normalize, EditOp::Reverse, EditOp::Invert] {
+					self.tool_button(ui, op, full);
 				}
 
+				ui.add(
+					Slider::new(&mut self.gain_db, GAIN_RANGE)
+						.suffix(" dB")
+						.text("Gain"),
+				);
+				self.tool_button(ui, EditOp::Gain(self.gain_db), full);
+			});
+
+		CollapsingHeader::new("Fades").default_open(true).show(ui, |ui| {
+			for op in [EditOp::FadeIn, EditOp::FadeOut] {
+				self.tool_button(ui, op, full);
+			}
+		});
+
+		CollapsingHeader::new("Effect").default_open(true).show(ui, |ui| {
+			let previous = self.effect;
+
+			ComboBox::from_id_salt("editor_effect")
+				.width(TOOLS_WIDTH - 12.0)
+				.selected_text(self.effect.label())
+				.show_ui(ui, |ui| {
+					for kind in EffectKind::ALL {
+						ui.selectable_value(&mut self.effect, kind, kind.label());
+					}
+				});
+
+			if previous != self.effect {
+				self.effect_values = self.effect.default_values();
+			}
+
+			ui.horizontal_wrapped(|ui| {
 				for (param, spec) in self.effect.params().iter().enumerate() {
 					if let Some(value) =
 						param_control(ui, spec, self.effect_values.get(param), ("editor", param))
@@ -298,115 +498,126 @@ impl SoundEditor {
 						self.effect_values.set(param, value);
 					}
 				}
-
-				if ui
-					.button("Apply")
-					.on_hover_text("Process the selection with this effect")
-					.clicked()
-				{
-					let (kind, values, target) = (self.effect, self.effect_values, self.target_range());
-					self.apply(|clip| edit::apply_effect(clip, target, kind, &values));
-				}
 			});
+
+			self.tool_button(ui, EditOp::Effect, full);
 		});
+
+		let _ = studio;
 	}
 
-	fn info_row(&self, ui: &mut Ui) {
-		ui.horizontal(|ui| {
-			ui.label(RichText::new(&self.name).strong());
-			ui.label(format!(
-				"{:.3} s · {} Hz · {} frames",
-				self.clip.duration_seconds(),
-				self.clip.sample_rate(),
-				self.clip.len()
-			));
+	fn tool_button(&mut self, ui: &mut Ui, op: EditOp, size: egui::Vec2) {
+		let hint = if op.needs_selection() {
+			"Needs a selection"
+		} else {
+			"Works on the selection, or the whole sound"
+		};
 
-			if let Some(selection) = &self.selection {
-				let rate = f64::from(self.clip.sample_rate().max(1));
-				ui.label(format!(
-					"Selection {:.3}–{:.3} s",
-					selection.start as f64 / rate,
-					selection.end as f64 / rate
-				));
-			}
-
-			if let Some(seconds) = self.recording_seconds {
-				ui.label(
-					RichText::new(format!("REC {seconds:.1} s")).color(Color32::from_rgb(0xE5, 0x39, 0x35)),
-				);
-			}
-		});
+		if wide_button_enabled(ui, self.can_run(op), size, op.label())
+			.on_hover_text(hint)
+			.clicked()
+		{
+			self.run(op);
+		}
 	}
 
-	fn waveform(&mut self, ui: &mut Ui, studio: &mut Studio<'_>, preview_frame: Option<u64>) {
+	fn waveform(&mut self, ui: &mut Ui, theme: &Theme, preview_frame: Option<u64>) {
 		let height = ui.available_height().max(MIN_WAVEFORM_HEIGHT);
-		let (rect, response) =
+		let (area, response) =
 			ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
-		let painter = ui.painter_at(rect);
-		let theme = studio.theme;
+		let painter = ui.painter_at(area);
 
-		painter.rect_filled(rect, CornerRadius::same(4), ui.visuals().extreme_bg_color);
+		painter.rect_filled(area, CornerRadius::same(4), ui.visuals().extreme_bg_color);
 
 		if self.clip.is_empty() {
+			let message = if self.recording_seconds.is_some() {
+				"Recording… press the record button again to stop"
+			} else {
+				"Press the red record button to capture the microphone, or open a WAV file"
+			};
+
 			painter.text(
-				rect.center(),
-				egui::Align2::CENTER_CENTER,
-				"Press Record to capture the microphone, or open a WAV file",
-				egui::FontId::proportional(14.0),
+				area.center(),
+				Align2::CENTER_CENTER,
+				message,
+				FontId::proportional(15.0),
 				ui.visuals().weak_text_color(),
 			);
 
 			return;
 		}
 
-		self.handle_zoom(ui, &response, rect);
+		self.handle_zoom(ui, &response, area);
 
-		let frames_per_pixel = self.view_frames / f64::from(rect.width().max(1.0));
+		let ruler = Rect::from_min_max(area.min, pos2(area.right(), area.top() + RULER_HEIGHT));
+		let lanes = Rect::from_min_max(pos2(area.left(), ruler.bottom()), area.max);
+		let frames_per_pixel = self.view_frames / f64::from(area.width().max(1.0));
 		let frame_at = |x: f32| -> usize {
-			(self.view_start + f64::from(x - rect.left()) * frames_per_pixel)
+			(self.view_start + f64::from(x - area.left()) * frames_per_pixel)
 				.clamp(0.0, self.clip.len() as f64) as usize
 		};
-		let x_of = |frame: f64| rect.left() + ((frame - self.view_start) / frames_per_pixel) as f32;
+		let x_of = |frame: f64| area.left() + ((frame - self.view_start) / frames_per_pixel) as f32;
+
+		self.paint_ruler(ui, &painter, ruler, frames_per_pixel);
 
 		if let Some(selection) = &self.selection {
 			let selected = Rect::from_min_max(
-				pos2(x_of(selection.start as f64).max(rect.left()), rect.top()),
-				pos2(x_of(selection.end as f64).min(rect.right()), rect.bottom()),
+				pos2(x_of(selection.start as f64).max(area.left()), lanes.top()),
+				pos2(x_of(selection.end as f64).min(area.right()), lanes.bottom()),
 			);
 			painter.rect_filled(selected, CornerRadius::ZERO, theme.selection);
 		}
 
-		let center = rect.center().y;
-		let half = rect.height() * 0.45;
-		painter.line_segment(
-			[pos2(rect.left(), center), pos2(rect.right(), center)],
-			Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
-		);
+		let lane_height = (lanes.height() - LANE_GAP) / 2.0;
+		let channels: [(&[f32], f32); 2] = [
+			(self.clip.left(), lanes.top()),
+			(self.clip.right(), lanes.top() + lane_height + LANE_GAP),
+		];
 
-		let stroke = Stroke::new(1.0, theme.waveform);
-		let columns = rect.width() as usize;
-
-		for column in 0..columns {
-			let x = rect.left() + column as f32;
-			let start = frame_at(x);
-			let end = frame_at(x + 1.0).max(start + 1);
-			let (low, high) = self.summary.range(&self.clip, start..end);
+		for (samples, top) in channels {
+			let center = top + lane_height / 2.0;
+			let half = lane_height * 0.46;
 
 			painter.line_segment(
-				[
-					pos2(x + 0.5, center - high.clamp(-1.0, 1.0) * half),
-					pos2(x + 0.5, center - low.clamp(-1.0, 1.0) * half),
-				],
-				stroke,
+				[pos2(area.left(), center), pos2(area.right(), center)],
+				Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color),
 			);
+
+			for column in 0..area.width() as usize {
+				let x = area.left() + column as f32;
+				let start = frame_at(x);
+				let end = frame_at(x + 1.0).max(start + 1).min(samples.len());
+
+				if start >= end {
+					continue;
+				}
+
+				let (low, high) = if end - start > self.summary.block_frames() * 2 {
+					self.summary.range(&self.clip, start..end)
+				} else {
+					samples[start..end]
+						.iter()
+						.fold((f32::MAX, f32::MIN), |(low, high), &sample| {
+							(low.min(sample), high.max(sample))
+						})
+				};
+
+				painter.line_segment(
+					[
+						pos2(x + 0.5, center - high.clamp(-1.0, 1.0) * half),
+						pos2(x + 0.5, center - low.clamp(-1.0, 1.0) * half),
+					],
+					Stroke::new(1.0, theme.waveform),
+				);
+			}
 		}
 
 		if let Some(frame) = preview_frame {
 			let x = x_of(frame as f64);
 
-			if rect.x_range().contains(x) {
+			if area.x_range().contains(x) {
 				painter.line_segment(
-					[pos2(x, rect.top()), pos2(x, rect.bottom())],
+					[pos2(x, area.top()), pos2(x, area.bottom())],
 					Stroke::new(1.5, theme.playhead),
 				);
 			}
@@ -432,6 +643,69 @@ impl SoundEditor {
 		if response.clicked() {
 			self.selection = None;
 		}
+
+		response.context_menu(|ui| {
+			for op in [
+				EditOp::Trim,
+				EditOp::Delete,
+				EditOp::Silence,
+				EditOp::Normalize,
+				EditOp::Reverse,
+				EditOp::FadeIn,
+				EditOp::FadeOut,
+				EditOp::Invert,
+			] {
+				if ui
+					.add_enabled(self.can_run(op), Button::new(op.label()))
+					.clicked()
+				{
+					self.run(op);
+					ui.close();
+				}
+			}
+
+			ui.separator();
+
+			if ui.button("Select all").clicked() {
+				self.selection = Some(0..self.clip.len());
+				ui.close();
+			}
+		});
+	}
+
+	fn paint_ruler(&self, ui: &Ui, painter: &egui::Painter, ruler: Rect, frames_per_pixel: f64) {
+		let rate = f64::from(self.clip.sample_rate().max(1));
+		let seconds_per_pixel = frames_per_pixel / rate;
+		let raw_interval = seconds_per_pixel * f64::from(RULER_TICK_SPACING);
+		let interval = [
+			0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 30.0, 60.0,
+		]
+		.into_iter()
+		.find(|&interval| interval >= raw_interval)
+		.unwrap_or(120.0);
+		let start_seconds = self.view_start / rate;
+		let end_seconds = (self.view_start + self.view_frames) / rate;
+		let mut tick = (start_seconds / interval).ceil() * interval;
+
+		painter.rect_filled(ruler, CornerRadius::ZERO, ui.visuals().window_fill);
+
+		while tick <= end_seconds {
+			let x = ruler.left() + ((tick * rate - self.view_start) / frames_per_pixel) as f32;
+
+			painter.line_segment(
+				[pos2(x, ruler.bottom() - 5.0), pos2(x, ruler.bottom())],
+				Stroke::new(1.0, ui.visuals().text_color()),
+			);
+			painter.text(
+				pos2(x + 3.0, ruler.center().y),
+				Align2::LEFT_CENTER,
+				clock(tick),
+				FontId::monospace(10.0),
+				ui.visuals().weak_text_color(),
+			);
+
+			tick += interval;
+		}
 	}
 
 	fn handle_zoom(&mut self, ui: &Ui, response: &egui::Response, rect: Rect) {
@@ -439,28 +713,44 @@ impl SoundEditor {
 			return;
 		}
 
-		let (scroll, pointer) = ui.input(|input| (input.smooth_scroll_delta, input.pointer.hover_pos()));
-		let length = (self.clip.len() as f64).max(MIN_VISIBLE_FRAMES);
+		let (scroll, pointer, shift) = ui.input(|input| {
+			(
+				input.smooth_scroll_delta,
+				input.pointer.hover_pos(),
+				input.modifiers.shift,
+			)
+		});
 
-		if scroll.y != 0.0 {
+		if scroll.y != 0.0 && !shift {
 			let anchor_ratio = pointer.map_or(0.5, |position| {
 				f64::from((position.x - rect.left()) / rect.width())
 			});
-			let anchor_frame = self.view_start + self.view_frames * anchor_ratio;
 			let factor = if scroll.y > 0.0 {
 				1.0 / ZOOM_STEP
 			} else {
 				ZOOM_STEP
 			};
 
-			self.view_frames = (self.view_frames * factor).clamp(MIN_VISIBLE_FRAMES, length);
-			self.view_start = anchor_frame - self.view_frames * anchor_ratio;
+			self.zoom(factor, anchor_ratio);
 		}
 
-		if scroll.x != 0.0 {
-			self.view_start -= f64::from(scroll.x) * self.view_frames / f64::from(rect.width());
-		}
+		let pan = if shift { scroll.y + scroll.x } else { scroll.x };
 
-		self.view_start = self.view_start.clamp(0.0, (length - self.view_frames).max(0.0));
+		if pan != 0.0 {
+			let length = (self.clip.len() as f64).max(MIN_VISIBLE_FRAMES);
+			self.view_start = (self.view_start - f64::from(pan) * self.view_frames / f64::from(rect.width()))
+				.clamp(0.0, (length - self.view_frames).max(0.0));
+		}
 	}
+}
+
+fn clock(seconds: f64) -> String {
+	let total_millis = (seconds.max(0.0) * 1000.0).round() as u64;
+
+	format!(
+		"{}:{:02}.{:03}",
+		total_millis / 60_000,
+		(total_millis / 1000) % 60,
+		total_millis % 1000
+	)
 }

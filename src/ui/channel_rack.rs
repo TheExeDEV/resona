@@ -3,6 +3,7 @@ use eframe::egui::{self, Button, CornerRadius, RichText, ScrollArea, Sense, Stro
 use super::{CenterTab, Knob, Studio, UiAction};
 use crate::config::GAIN_DB_RANGE;
 use crate::instruments::InstrumentKind;
+use crate::project::PlayMode;
 
 const ROW_HEIGHT: f32 = 30.0;
 const NAME_WIDTH: f32 = 120.0;
@@ -132,10 +133,15 @@ fn steps(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) {
 	let steps_per_beat = studio.project.steps_per_beat();
 	let width = studio.settings.ui.step_width;
 	let size = vec2(width * step_count as f32, ROW_HEIGHT - 6.0);
-	let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+	let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
 	let painter = ui.painter_at(rect);
 	let theme = studio.theme;
-	let playing_step = studio.status.step;
+	let playing_step = studio
+		.status
+		.step
+		.filter(|_| studio.project.mode() == PlayMode::Pattern);
+	let pattern = studio.project.pattern();
+	let slot = channel.slot;
 
 	for step in 0..step_count {
 		let cell = egui::Rect::from_min_size(
@@ -147,7 +153,11 @@ fn steps(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) {
 		} else {
 			theme.step_off_alternate
 		};
-		let fill = if channel.has_step(step) { theme.accent } else { off };
+		let fill = if pattern.has_step(slot, step) {
+			theme.accent
+		} else {
+			off
+		};
 
 		painter.rect_filled(cell, CornerRadius::same(3), fill);
 
@@ -161,14 +171,43 @@ fn steps(ui: &mut Ui, studio: &mut Studio<'_>, index: usize) {
 		}
 	}
 
-	if response.clicked()
-		&& let Some(position) = response.interact_pointer_pos()
-	{
-		let step = ((position.x - rect.left()) / width) as u32;
+	let paint_id = response.id.with("paint");
+	let (pointer, primary_pressed, secondary_pressed, primary_down, secondary_down) = ui.input(|input| {
+		(
+			input.pointer.interact_pos(),
+			input.pointer.primary_pressed(),
+			input.pointer.secondary_pressed(),
+			input.pointer.primary_down(),
+			input.pointer.secondary_down(),
+		)
+	});
+	let step_under = pointer
+		.filter(|position| rect.contains(*position))
+		.map(|position| ((position.x - rect.left()) / width) as u32)
+		.filter(|&step| step < step_count);
 
-		if step < step_count {
+	if let Some(step) = step_under {
+		let painting = if primary_pressed {
+			Some(!pattern.has_step(slot, step))
+		} else if secondary_pressed {
+			Some(false)
+		} else {
+			None
+		};
+
+		if let Some(value) = painting {
+			ui.data_mut(|data| data.insert_temp(paint_id, value));
 			studio.project.select(index);
-			studio.project.toggle_step(index, step, studio.commands);
 		}
 	}
+
+	let paint_value: Option<bool> = ui.data(|data| data.get_temp(paint_id));
+
+	if !(primary_down || secondary_down) {
+		ui.data_mut(|data| data.remove::<bool>(paint_id));
+	} else if let (Some(value), Some(step)) = (paint_value, step_under) {
+		studio.project.set_step(index, step, value, studio.commands);
+	}
+
+	response.on_hover_text("Left-click or drag to add steps, right-click or drag to erase");
 }

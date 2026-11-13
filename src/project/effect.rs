@@ -1,9 +1,12 @@
+use serde::{Deserialize, Serialize};
+
 use crate::effects::{EffectKind, EffectUnit, ParamValues};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct EffectState {
 	pub kind: EffectKind,
 	pub values: ParamValues,
+	#[serde(default)]
 	pub bypass: bool,
 }
 

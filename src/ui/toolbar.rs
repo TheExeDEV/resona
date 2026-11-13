@@ -1,11 +1,10 @@
-use eframe::egui::{self, Color32, DragValue, RichText, Slider, Ui, vec2};
+use eframe::egui::{self, Color32, ComboBox, DragValue, RichText, Slider, TextEdit, Ui, vec2};
 
 use super::icons::{Icon, icon_button};
 use super::{Meters, Studio, Theme, UiAction};
 use crate::config::{GAIN_DB_RANGE, Settings};
-use crate::dsp::units::db_to_gain;
 use crate::engine::{EngineCommand, MusicalPosition, TEMPO_RANGE, frames_per_beat};
-use crate::project::Project;
+use crate::project::{PlayMode, Project};
 
 const BUTTON_SIZE: egui::Vec2 = vec2(34.0, 28.0);
 const METER_SIZE: egui::Vec2 = vec2(150.0, 7.0);
@@ -13,6 +12,7 @@ const TEMPO_DRAG_SPEED: f64 = 0.2;
 const POSITION_FONT_SIZE: f32 = 20.0;
 const RECORD_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 const PATTERN_STEPS_RANGE: std::ops::RangeInclusive<u32> = 1..=256;
+const PATTERN_PICKER_WIDTH: f32 = 140.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TransportStatus {
@@ -26,14 +26,15 @@ pub struct TransportStatus {
 pub fn show(ui: &mut Ui, studio: &mut Studio<'_>) {
 	ui.horizontal_centered(|ui| {
 		transport_buttons(ui, studio.status, studio.theme, studio.commands, studio.actions);
+		mode_switch(ui, studio.project, studio.commands);
 		ui.separator();
-		position_display(ui, studio.settings, studio.status, studio.theme);
+		position_display(ui, studio.project, studio.status, studio.theme);
 		ui.separator();
-		tempo_control(ui, studio.settings, studio.commands);
-		pattern_length(ui, studio.project, studio.commands);
+		tempo_control(ui, studio.project, studio.commands);
+		pattern_picker(ui, studio.project, studio.commands);
 		metronome_toggle(ui, studio.settings, studio.commands);
 		ui.separator();
-		master_gain(ui, studio.settings, studio.commands);
+		master_gain(ui, studio.project, studio.commands);
 		master_meters(ui, studio.meters, studio.theme);
 		ui.separator();
 		ui.label(RichText::new(format!("CPU {:>3.0}%", studio.meters.cpu_load * 100.0)).monospace())
@@ -76,12 +77,38 @@ fn transport_buttons(
 	}
 }
 
-fn position_display(ui: &mut Ui, settings: &Settings, status: &TransportStatus, theme: &Theme) {
-	let beat_length = frames_per_beat(status.sample_rate, settings.engine.tempo_bpm);
-	let position =
-		MusicalPosition::from_frames(status.playhead_frames, beat_length, settings.engine.beats_per_bar);
+fn mode_switch(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
+	ui.vertical(|ui| {
+		ui.spacing_mut().item_spacing.y = 0.0;
+
+		for (mode, label, hint) in [
+			(PlayMode::Pattern, "PAT", "Play the current pattern in a loop"),
+			(PlayMode::Song, "SONG", "Play the playlist arrangement"),
+		] {
+			let text = RichText::new(label).small().strong();
+
+			if ui
+				.selectable_label(project.mode() == mode, text)
+				.on_hover_text(hint)
+				.clicked()
+			{
+				project.set_mode(mode, commands);
+			}
+		}
+	});
+}
+
+fn position_display(ui: &mut Ui, project: &Project, status: &TransportStatus, theme: &Theme) {
+	let beat_length = frames_per_beat(status.sample_rate, project.tempo_bpm());
+	let loop_frames = beat_length * f64::from(project.loop_steps()) / f64::from(project.steps_per_beat());
+	let frames = if loop_frames > 0.0 {
+		(status.playhead_frames as f64 % loop_frames) as u64
+	} else {
+		status.playhead_frames
+	};
+	let position = MusicalPosition::from_frames(frames, beat_length, project.beats_per_bar());
 	let seconds = if status.sample_rate > 0.0 {
-		status.playhead_frames as f64 / f64::from(status.sample_rate)
+		frames as f64 / f64::from(status.sample_rate)
 	} else {
 		0.0
 	};
@@ -95,19 +122,66 @@ fn position_display(ui: &mut Ui, settings: &Settings, status: &TransportStatus, 
 	ui.label(RichText::new(format_clock(seconds)).monospace().weak());
 }
 
-fn tempo_control(ui: &mut Ui, settings: &mut Settings, commands: &mut Vec<EngineCommand>) {
-	let tempo = DragValue::new(&mut settings.engine.tempo_bpm)
+fn tempo_control(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
+	let mut tempo = project.tempo_bpm();
+	let editor = DragValue::new(&mut tempo)
 		.range(TEMPO_RANGE)
 		.speed(TEMPO_DRAG_SPEED)
 		.max_decimals(2)
 		.suffix(" BPM");
 
-	if ui.add(tempo).on_hover_text("Tempo").changed() {
-		commands.push(EngineCommand::SetTempo(settings.engine.tempo_bpm));
+	if ui.add(editor).on_hover_text("Tempo").changed() {
+		project.set_tempo(tempo, commands);
 	}
 }
 
-fn pattern_length(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
+fn pattern_picker(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
+	let current = project.current_pattern_index();
+	let mut selected = current;
+
+	ComboBox::from_id_salt("pattern_picker")
+		.width(PATTERN_PICKER_WIDTH)
+		.selected_text(&project.pattern().name)
+		.show_ui(ui, |ui| {
+			for (index, pattern) in project.patterns().iter().enumerate() {
+				ui.selectable_value(&mut selected, index, &pattern.name);
+			}
+		});
+
+	if selected != current {
+		project.select_pattern(selected, commands);
+	}
+
+	if ui.small_button("+").on_hover_text("New pattern").clicked() {
+		project.add_pattern(commands);
+	}
+
+	ui.menu_button("...", |ui| {
+		let index = project.current_pattern_index();
+		let mut name = project.pattern().name.clone();
+
+		ui.label("Name");
+		if ui
+			.add(TextEdit::singleline(&mut name).desired_width(160.0))
+			.changed()
+		{
+			project.rename_pattern(index, name);
+		}
+
+		if ui.button("Duplicate").clicked() {
+			project.duplicate_pattern(index, commands);
+			ui.close();
+		}
+
+		if ui
+			.add_enabled(project.patterns().len() > 1, egui::Button::new("Delete"))
+			.clicked()
+		{
+			project.remove_pattern(index, commands);
+			ui.close();
+		}
+	});
+
 	let mut steps = project.pattern_steps();
 	let editor = DragValue::new(&mut steps)
 		.range(PATTERN_STEPS_RANGE)
@@ -123,19 +197,21 @@ fn metronome_toggle(ui: &mut Ui, settings: &mut Settings, commands: &mut Vec<Eng
 
 	if ui
 		.toggle_value(enabled, "Metronome")
-		.on_hover_text("Metronome")
+		.on_hover_text("Click on every beat")
 		.changed()
 	{
 		commands.push(EngineCommand::SetMetronome(*enabled));
 	}
 }
 
-fn master_gain(ui: &mut Ui, settings: &mut Settings, commands: &mut Vec<EngineCommand>) {
-	let gain_db = &mut settings.engine.master_gain_db;
-	let slider = Slider::new(gain_db, GAIN_DB_RANGE).suffix(" dB").max_decimals(1);
+fn master_gain(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
+	let mut gain_db = project.master_gain_db();
+	let slider = Slider::new(&mut gain_db, GAIN_DB_RANGE)
+		.suffix(" dB")
+		.max_decimals(1);
 
 	if ui.add(slider).on_hover_text("Master level").changed() {
-		commands.push(EngineCommand::SetMasterGain(db_to_gain(*gain_db)));
+		project.set_master_gain_db(gain_db, commands);
 	}
 }
 

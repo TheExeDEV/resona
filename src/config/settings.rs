@@ -31,6 +31,7 @@ const PATTERN_STEPS_RANGE: RangeInclusive<u32> = 1..=256;
 const UNDO_RANGE: RangeInclusive<usize> = 0..=1000;
 const BUFFER_SECONDS_RANGE: RangeInclusive<f32> = 0.5..=30.0;
 const EXPORT_LOOPS_RANGE: RangeInclusive<u32> = 1..=1000;
+const TRACK_RANGE: RangeInclusive<usize> = 1..=500;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -123,6 +124,23 @@ pub struct BrowserSettings {
 #[serde(default)]
 pub struct ProjectSettings {
 	pub default_channels: Vec<InstrumentKind>,
+	pub playlist_tracks: usize,
+	pub projects_folder: PathBuf,
+	pub recent: Vec<PathBuf>,
+	pub max_recent: usize,
+	pub show_start_screen: bool,
+}
+
+impl ProjectSettings {
+	pub fn remember(&mut self, path: &Path) {
+		self.recent.retain(|recent| recent != path);
+		self.recent.insert(0, path.to_path_buf());
+		self.recent.truncate(self.max_recent.max(1));
+	}
+
+	pub fn forget(&mut self, path: &Path) {
+		self.recent.retain(|recent| recent != path);
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -179,6 +197,8 @@ pub struct UiSettings {
 	pub show_browser: bool,
 	pub show_inspector: bool,
 	pub show_mixer: bool,
+	pub playlist_step_width: f32,
+	pub playlist_track_height: f32,
 	pub browser_width: f32,
 	pub inspector_width: f32,
 	pub mixer_height: f32,
@@ -205,6 +225,8 @@ pub struct ThemeSettings {
 	pub waveform: Rgb,
 	pub selection: Rgb,
 	pub playhead: Rgb,
+	pub song_playhead: Rgb,
+	pub palette: Vec<Rgb>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -292,6 +314,7 @@ impl Settings {
 		sequencer.pattern_steps = clamp_range(sequencer.pattern_steps, &PATTERN_STEPS_RANGE);
 
 		self.sampler.voices = clamp_range(self.sampler.voices, &VOICE_RANGE);
+		self.project.playlist_tracks = clamp_range(self.project.playlist_tracks, &TRACK_RANGE);
 		self.editor.undo_levels = clamp_range(self.editor.undo_levels, &UNDO_RANGE);
 		self.editor.summary_block_frames = self.editor.summary_block_frames.max(16);
 		self.export.loops = clamp_range(self.export.loops, &EXPORT_LOOPS_RANGE);
@@ -376,6 +399,8 @@ impl Default for UiSettings {
 			show_browser: true,
 			show_inspector: true,
 			show_mixer: true,
+			playlist_step_width: 6.0,
+			playlist_track_height: 46.0,
 			browser_width: 220.0,
 			inspector_width: 300.0,
 			mixer_height: 250.0,
@@ -480,6 +505,14 @@ impl Default for ProjectSettings {
 				InstrumentKind::Snare,
 				InstrumentKind::Synth,
 			],
+			playlist_tracks: 16,
+			projects_folder: UserDirs::new()
+				.and_then(|dirs| dirs.document_dir().map(Path::to_path_buf))
+				.unwrap_or_else(std::env::temp_dir)
+				.join("Resona Projects"),
+			recent: Vec::new(),
+			max_recent: 12,
+			show_start_screen: true,
 		}
 	}
 }
@@ -501,6 +534,21 @@ impl Default for ThemeSettings {
 			waveform: Rgb::new(0x6F, 0xC3, 0xFF),
 			selection: Rgb::new(0x2E, 0x5A, 0x88),
 			playhead: Rgb::new(0xFF, 0xFF, 0xFF),
+			song_playhead: Rgb::new(0x8B, 0xE0, 0x3C),
+			palette: vec![
+				Rgb::new(0xB0, 0x5C, 0x8E),
+				Rgb::new(0x5E, 0x7D, 0x9C),
+				Rgb::new(0x5E, 0x9C, 0x6E),
+				Rgb::new(0x55, 0x8E, 0x9A),
+				Rgb::new(0xA0, 0x60, 0x7A),
+				Rgb::new(0x7A, 0x6E, 0xA8),
+				Rgb::new(0xA8, 0x7A, 0x5C),
+				Rgb::new(0x6E, 0x8E, 0x5A),
+				Rgb::new(0x8E, 0x5E, 0xA0),
+				Rgb::new(0x5A, 0x8A, 0x7E),
+				Rgb::new(0x9C, 0x8A, 0x52),
+				Rgb::new(0x6A, 0x74, 0x8A),
+			],
 		}
 	}
 }
