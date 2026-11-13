@@ -1,0 +1,316 @@
+use std::fs;
+use std::io;
+use std::ops::RangeInclusive;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::Rgb;
+use crate::dsp::{EnvelopeParams, Waveform};
+use crate::engine::TEMPO_RANGE;
+
+pub const GAIN_DB_RANGE: RangeInclusive<f32> = -60.0..=6.0;
+
+const UNIT_RANGE: RangeInclusive<f32> = 0.0..=1.0;
+const TUNING_RANGE: RangeInclusive<f32> = 400.0..=480.0;
+const GAIN_RAMP_MS_RANGE: RangeInclusive<f32> = 0.0..=1000.0;
+const VOICE_RANGE: RangeInclusive<usize> = 1..=128;
+const BLOCK_FRAMES_RANGE: RangeInclusive<usize> = 16..=8192;
+const QUEUE_CAPACITY_RANGE: RangeInclusive<usize> = 16..=65_536;
+const BEATS_PER_BAR_RANGE: RangeInclusive<u32> = 1..=32;
+const REFRESH_RATE_RANGE: RangeInclusive<u32> = 10..=240;
+const OCTAVE_RANGE: RangeInclusive<u8> = 0..=8;
+const PIANO_OCTAVES_RANGE: RangeInclusive<u8> = 1..=7;
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+	#[error("cannot access settings file: {0}")]
+	Io(#[from] io::Error),
+
+	#[error("settings file is invalid: {0}")]
+	Parse(#[from] toml::de::Error),
+
+	#[error("cannot serialize settings: {0}")]
+	Serialize(#[from] toml::ser::Error),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+	pub audio: AudioSettings,
+	pub engine: EngineSettings,
+	pub synth: SynthSettings,
+	pub metronome: MetronomeSettings,
+	pub ui: UiSettings,
+	pub theme: ThemeSettings,
+	pub keyboard: KeyboardSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioSettings {
+	pub output_device: Option<String>,
+	pub sample_rate: Option<u32>,
+	pub buffer_frames: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EngineSettings {
+	pub tempo_bpm: f32,
+	pub beats_per_bar: u32,
+	pub master_gain_db: f32,
+	pub gain_ramp_ms: f32,
+	pub max_block_frames: usize,
+	pub command_queue_capacity: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SynthSettings {
+	pub max_voices: usize,
+	pub waveform: Waveform,
+	pub envelope: EnvelopeParams,
+	pub tuning_hz: f32,
+	pub voice_gain_db: f32,
+	pub default_velocity: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MetronomeSettings {
+	pub enabled: bool,
+	pub click_frequency_hz: f32,
+	pub accent_frequency_hz: f32,
+	pub click_duration_ms: f32,
+	pub gain_db: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiSettings {
+	pub start_maximized: bool,
+	pub window_width: f32,
+	pub window_height: f32,
+	pub refresh_rate_hz: u32,
+	pub meter_floor_db: f32,
+	pub meter_falloff_db_per_second: f32,
+	pub piano_base_octave: u8,
+	pub piano_octaves: u8,
+	pub piano_height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeSettings {
+	pub accent: Rgb,
+	pub meter_low: Rgb,
+	pub meter_mid: Rgb,
+	pub meter_high: Rgb,
+	pub meter_mid_threshold_db: f32,
+	pub meter_high_threshold_db: f32,
+	pub white_key: Rgb,
+	pub black_key: Rgb,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyboardSettings {
+	pub play_stop: String,
+	pub octave_down: String,
+	pub octave_up: String,
+	pub note_keys: Vec<String>,
+}
+
+impl Settings {
+	pub fn load(path: &Path) -> Result<Self, ConfigError> {
+		let text = fs::read_to_string(path)?;
+
+		Ok(toml::from_str::<Self>(&text)?.sanitized())
+	}
+
+	pub fn load_or_create(path: &Path) -> Self {
+		match Self::load(path) {
+			Ok(settings) => settings,
+			Err(ConfigError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+				let settings = Self::default();
+
+				if let Err(error) = settings.save(path) {
+					log::warn!("could not write default settings to {}: {error}", path.display());
+				}
+
+				settings
+			}
+			Err(error) => {
+				log::warn!("{} — using defaults: {error}", path.display());
+
+				Self::default()
+			}
+		}
+	}
+
+	pub fn save(&self, path: &Path) -> Result<(), ConfigError> {
+		if let Some(parent) = path.parent() {
+			fs::create_dir_all(parent)?;
+		}
+
+		fs::write(path, toml::to_string_pretty(self)?)?;
+
+		Ok(())
+	}
+
+	pub fn sanitized(mut self) -> Self {
+		let defaults = Self::default();
+
+		let engine = &mut self.engine;
+		engine.tempo_bpm = clamp_finite(engine.tempo_bpm, &TEMPO_RANGE, defaults.engine.tempo_bpm);
+		engine.gain_ramp_ms = clamp_finite(
+			engine.gain_ramp_ms,
+			&GAIN_RAMP_MS_RANGE,
+			defaults.engine.gain_ramp_ms,
+		);
+		engine.master_gain_db = clamp_finite(
+			engine.master_gain_db,
+			&GAIN_DB_RANGE,
+			defaults.engine.master_gain_db,
+		);
+		engine.beats_per_bar = clamp_range(engine.beats_per_bar, &BEATS_PER_BAR_RANGE);
+		engine.max_block_frames = clamp_range(engine.max_block_frames, &BLOCK_FRAMES_RANGE);
+		engine.command_queue_capacity = clamp_range(engine.command_queue_capacity, &QUEUE_CAPACITY_RANGE);
+
+		let synth = &mut self.synth;
+		synth.max_voices = clamp_range(synth.max_voices, &VOICE_RANGE);
+		synth.tuning_hz = clamp_finite(synth.tuning_hz, &TUNING_RANGE, defaults.synth.tuning_hz);
+		synth.voice_gain_db = clamp_finite(synth.voice_gain_db, &GAIN_DB_RANGE, defaults.synth.voice_gain_db);
+		synth.default_velocity = clamp_finite(
+			synth.default_velocity,
+			&UNIT_RANGE,
+			defaults.synth.default_velocity,
+		);
+		synth.envelope = synth.envelope.sanitized();
+
+		let metronome = &mut self.metronome;
+		metronome.gain_db = clamp_finite(metronome.gain_db, &GAIN_DB_RANGE, defaults.metronome.gain_db);
+
+		let ui = &mut self.ui;
+		ui.refresh_rate_hz = clamp_range(ui.refresh_rate_hz, &REFRESH_RATE_RANGE);
+		ui.piano_base_octave = clamp_range(ui.piano_base_octave, &OCTAVE_RANGE);
+		ui.piano_octaves = clamp_range(ui.piano_octaves, &PIANO_OCTAVES_RANGE);
+
+		self
+	}
+}
+
+impl Default for AudioSettings {
+	fn default() -> Self {
+		Self {
+			output_device: None,
+			sample_rate: None,
+			buffer_frames: Some(256),
+		}
+	}
+}
+
+impl Default for EngineSettings {
+	fn default() -> Self {
+		Self {
+			tempo_bpm: 130.0,
+			beats_per_bar: 4,
+			master_gain_db: 0.0,
+			gain_ramp_ms: 20.0,
+			max_block_frames: 256,
+			command_queue_capacity: 1024,
+		}
+	}
+}
+
+impl Default for SynthSettings {
+	fn default() -> Self {
+		Self {
+			max_voices: 16,
+			waveform: Waveform::Saw,
+			envelope: EnvelopeParams::default(),
+			tuning_hz: 440.0,
+			voice_gain_db: -12.0,
+			default_velocity: 0.8,
+		}
+	}
+}
+
+impl Default for MetronomeSettings {
+	fn default() -> Self {
+		Self {
+			enabled: false,
+			click_frequency_hz: 880.0,
+			accent_frequency_hz: 1760.0,
+			click_duration_ms: 40.0,
+			gain_db: -6.0,
+		}
+	}
+}
+
+impl Default for UiSettings {
+	fn default() -> Self {
+		Self {
+			start_maximized: true,
+			window_width: 1280.0,
+			window_height: 800.0,
+			refresh_rate_hz: 60,
+			meter_floor_db: -60.0,
+			meter_falloff_db_per_second: 24.0,
+			piano_base_octave: 4,
+			piano_octaves: 3,
+			piano_height: 140.0,
+		}
+	}
+}
+
+impl Default for ThemeSettings {
+	fn default() -> Self {
+		Self {
+			accent: Rgb::new(0xFF, 0x9F, 0x1C),
+			meter_low: Rgb::new(0x3D, 0xDC, 0x84),
+			meter_mid: Rgb::new(0xFF, 0xD1, 0x66),
+			meter_high: Rgb::new(0xEF, 0x47, 0x6F),
+			meter_mid_threshold_db: -12.0,
+			meter_high_threshold_db: -3.0,
+			white_key: Rgb::new(0xEE, 0xEE, 0xEE),
+			black_key: Rgb::new(0x22, 0x22, 0x26),
+		}
+	}
+}
+
+impl Default for KeyboardSettings {
+	fn default() -> Self {
+		const NOTE_KEYS: [&str; 29] = [
+			"Z", "S", "X", "D", "C", "V", "G", "B", "H", "N", "J", "M", "Q", "2", "W", "3", "E", "R", "5",
+			"T", "6", "Y", "7", "U", "I", "9", "O", "0", "P",
+		];
+
+		Self {
+			play_stop: "Space".to_owned(),
+			octave_down: "Minus".to_owned(),
+			octave_up: "Equals".to_owned(),
+			note_keys: NOTE_KEYS.iter().map(|&key| key.to_owned()).collect(),
+		}
+	}
+}
+
+fn clamp_finite(value: f32, range: &RangeInclusive<f32>, fallback: f32) -> f32 {
+	if value.is_finite() {
+		value.clamp(*range.start(), *range.end())
+	} else {
+		fallback
+	}
+}
+
+fn clamp_range<T: PartialOrd + Copy>(value: T, range: &RangeInclusive<T>) -> T {
+	if value < *range.start() {
+		*range.start()
+	} else if value > *range.end() {
+		*range.end()
+	} else {
+		value
+	}
+}

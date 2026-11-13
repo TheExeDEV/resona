@@ -1,0 +1,46 @@
+[package]
+name = "resona"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "Resona — a lightweight cross-platform digital audio workstation"
+license = "MIT"
+publish = false
+readme = "README.md"
+default-run = "resona"
+
+[lib]
+name = "resona"
+path = "src/lib.rs"
+
+[[bin]]
+name = "resona"
+path = "src/main.rs"
+
+[dependencies]
+cpal = "0.18"
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+rtrb = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+directories = "6"
+thiserror = "2"
+log = "0.4"
+env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+
+[profile.dev.package."*"]
+# Dependencies are optimized even in debug builds so the audio thread keeps up.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+opt-level = 3
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
