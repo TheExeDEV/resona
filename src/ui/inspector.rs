@@ -156,37 +156,94 @@ fn time_knob<'a>(value: &'a mut f32, label: &'a str, min: f32, max: f32) -> Knob
 
 fn drum_controls(ui: &mut Ui, studio: &mut Studio<'_>, index: usize, channel: &ChannelState) {
 	let mut params = channel.drum;
+	let defaults = studio.settings.drums.for_kind(channel.kind);
 	let mut changed = false;
 
 	ui.horizontal_wrapped(|ui| {
-		let mut knob =
-			|value: &mut f32, min: f32, max: f32, label: &'static str, unit: &'static str, log: bool| {
-				let default = *value;
-				ui.add(
-					Knob::new(value, min, max, default)
-						.logarithmic(log)
-						.diameter(KNOB_DIAMETER)
-						.label(label)
-						.unit(unit),
-				)
-				.changed()
-			};
+		let knobs = [
+			(
+				&mut params.tone_start_hz,
+				defaults.tone_start_hz,
+				20.0,
+				12_000.0,
+				"Start",
+				"Hz",
+				true,
+			),
+			(
+				&mut params.tone_end_hz,
+				defaults.tone_end_hz,
+				20.0,
+				12_000.0,
+				"End",
+				"Hz",
+				true,
+			),
+			(
+				&mut params.pitch_decay_ms,
+				defaults.pitch_decay_ms,
+				1.0,
+				500.0,
+				"Sweep",
+				"ms",
+				true,
+			),
+			(
+				&mut params.decay_ms,
+				defaults.decay_ms,
+				5.0,
+				2_000.0,
+				"Decay",
+				"ms",
+				true,
+			),
+			(
+				&mut params.noise_mix,
+				defaults.noise_mix,
+				0.0,
+				1.0,
+				"Noise",
+				"",
+				false,
+			),
+			(
+				&mut params.noise_highpass_hz,
+				defaults.noise_highpass_hz,
+				20.0,
+				15_000.0,
+				"Noise HP",
+				"Hz",
+				true,
+			),
+			(
+				&mut params.burst_spacing_ms,
+				defaults.burst_spacing_ms,
+				1.0,
+				50.0,
+				"Spacing",
+				"ms",
+				true,
+			),
+			(
+				&mut params.gain_db,
+				defaults.gain_db,
+				-36.0,
+				6.0,
+				"Gain",
+				"dB",
+				false,
+			),
+		];
 
-		changed |= knob(&mut params.tone_start_hz, 20.0, 12_000.0, "Start", "Hz", true);
-		changed |= knob(&mut params.tone_end_hz, 20.0, 12_000.0, "End", "Hz", true);
-		changed |= knob(&mut params.pitch_decay_ms, 1.0, 500.0, "Sweep", "ms", true);
-		changed |= knob(&mut params.decay_ms, 5.0, 2_000.0, "Decay", "ms", true);
-		changed |= knob(&mut params.noise_mix, 0.0, 1.0, "Noise", "", false);
-		changed |= knob(
-			&mut params.noise_highpass_hz,
-			20.0,
-			15_000.0,
-			"Noise HP",
-			"Hz",
-			true,
-		);
-		changed |= knob(&mut params.burst_spacing_ms, 1.0, 50.0, "Spacing", "ms", true);
-		changed |= knob(&mut params.gain_db, -36.0, 6.0, "Gain", "dB", false);
+		for (value, default, min, max, label, unit, logarithmic) in knobs {
+			let knob = Knob::new(value, min, max, default)
+				.logarithmic(logarithmic)
+				.diameter(KNOB_DIAMETER)
+				.label(label)
+				.unit(unit);
+
+			changed |= ui.add(knob).changed();
+		}
 	});
 
 	ui.horizontal(|ui| {
