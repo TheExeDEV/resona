@@ -1,0 +1,29 @@
+[package]
+name = "resona-installer"
+description = "Installs, updates and removes Resona"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "resona_installer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "resona-installer"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+serde.workspace = true
+directories.workspace = true
+thiserror.workspace = true
+log.workspace = true
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[lints]
+workspace = true

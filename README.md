@@ -23,6 +23,42 @@ very little CPU and memory, and works the same on Windows, macOS and Linux.
 - **Fully configurable.** Tempo, buffer size, polyphony, key bindings, colors
   and refresh rate all live in `settings.toml`.
 
+## Installation
+
+Every release ships **Resona Installer**, a small program that detects your
+system, installs the latest Resona, and later updates or removes it.
+
+1. Open the [latest release](https://github.com/TheExeDEV/resona/releases/latest).
+2. Download `resona-installer-<system>-<arch>` for your platform.
+3. Run it and press **Install**.
+
+| Platform | Installs to | Shortcuts |
+|----------|-------------|-----------|
+| Windows  | `%LOCALAPPDATA%\Programs\Resona` | Start menu, Apps & features entry |
+| macOS    | `~/Applications/Resona.app` | Launchpad, `~/.local/bin/resona` |
+| Linux    | `~/.local/share/resona` | application menu, `~/.local/bin/resona` |
+
+The installer also works from a terminal:
+
+```bash
+resona-installer status
+resona-installer update
+resona-installer uninstall --purge
+```
+
+Script alternatives live in [`installer/scripts`](installer/scripts):
+
+```bash
+sh install.sh            # Linux and macOS: install | update | uninstall | status
+```
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1 -Action update
+```
+
+While the repository is private, the installer needs a GitHub token: set
+`GITHUB_TOKEN`, or sign in once with `gh auth login`.
+
 ## Architecture
 
 ```
@@ -54,6 +90,7 @@ src/
   instruments/     synth, voices, metronome
   ui/              panels and widgets
 tests/             integration tests, kept apart from the sources
+installer/         Resona Installer (separate crate) and install scripts
 .github/workflows/ CI and release builds
 ```
 
@@ -117,6 +154,19 @@ Notes use physical key positions, so the layout works with any keyboard language
 - [ ] **Playlist:** arranging patterns and audio clips into a song, automation
 - [ ] **Projects:** save and load, undo and redo, song export
 - [ ] **Plugins:** CLAP hosting, then VST3
+
+## Releasing
+
+Bump `version` in `[workspace.package]` of `Cargo.toml`, commit, then tag:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The release workflow checks that the tag matches the version, builds Resona and
+the installer for Windows, macOS and Linux (x64 and ARM64), and publishes them
+together with the install scripts.
 
 ## Security
 

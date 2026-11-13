@@ -4,16 +4,42 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish, for example v0.2.0"
+        required: true
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
+  verify:
+    name: Verify version
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Tag matches Cargo.toml
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/ s/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+
+          if [ "v$version" != "$TAG" ]; then
+            echo "::error::tag $TAG does not match workspace version v$version in Cargo.toml"
+            exit 1
+          fi
+
   build:
     name: Build ${{ matrix.name }}
+    needs: verify
     runs-on: ${{ matrix.os }}
 
     strategy:
@@ -48,6 +74,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
 
       - name: Install system libraries
         if: runner.os == 'Linux'
@@ -64,7 +92,7 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }}
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
 
       - name: Package
         shell: bash
@@ -75,6 +103,7 @@ jobs:
         run: |
           mkdir -p dist
           cp "target/$TARGET/release/resona$EXTENSION" "dist/resona-$NAME$EXTENSION"
+          cp "target/$TARGET/release/resona-installer$EXTENSION" "dist/resona-installer-$NAME$EXTENSION"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -83,23 +112,55 @@ jobs:
           path: dist/*
 
   release:
-    name: Create release
+    name: Publish release
     needs: build
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
     runs-on: ubuntu-latest
 
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Create release
+      - name: Add install scripts
+        run: cp installer/scripts/install.sh installer/scripts/install.ps1 dist/
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* \
-            --repo "${{ github.repository }}" \
-            --title "Resona $TAG" \
-            --generate-notes
+          cat > notes.md <<'EOF'
+          ## Install
+
+          Download **resona-installer** for your system and run it. It detects the
+          platform, installs the latest version and can later update or remove it.
+
+          | System                | Installer                                  |
+          |-----------------------|--------------------------------------------|
+          | Windows x64           | `resona-installer-windows-x64.exe`         |
+          | Windows ARM           | `resona-installer-windows-arm64.exe`       |
+          | macOS Apple Silicon   | `resona-installer-macos-arm64`             |
+          | macOS Intel           | `resona-installer-macos-x64`               |
+          | Linux x64             | `resona-installer-linux-x64`               |
+          | Linux ARM             | `resona-installer-linux-arm64`             |
+
+          From a terminal: `sh install.sh` on Linux and macOS, `powershell -File install.ps1` on Windows.
+
+          EOF
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Resona $TAG" \
+              --notes-file notes.md \
+              --generate-notes
+          fi
