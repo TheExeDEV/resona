@@ -1,7 +1,9 @@
 use std::fs;
 use std::io;
 use std::ops::RangeInclusive;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use directories::UserDirs;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -9,6 +11,8 @@ use thiserror::Error;
 use super::Rgb;
 use crate::dsp::{EnvelopeParams, Waveform};
 use crate::engine::TEMPO_RANGE;
+use crate::instruments::{DrumParams, InstrumentKind};
+use crate::sound::wav::WavFormat;
 
 pub const GAIN_DB_RANGE: RangeInclusive<f32> = -60.0..=6.0;
 
@@ -21,7 +25,12 @@ const QUEUE_CAPACITY_RANGE: RangeInclusive<usize> = 16..=65_536;
 const BEATS_PER_BAR_RANGE: RangeInclusive<u32> = 1..=32;
 const REFRESH_RATE_RANGE: RangeInclusive<u32> = 10..=240;
 const OCTAVE_RANGE: RangeInclusive<u8> = 0..=8;
-const PIANO_OCTAVES_RANGE: RangeInclusive<u8> = 1..=7;
+const CHANNEL_RANGE: RangeInclusive<usize> = 1..=256;
+const STEPS_PER_BEAT_RANGE: RangeInclusive<u32> = 1..=16;
+const PATTERN_STEPS_RANGE: RangeInclusive<u32> = 1..=256;
+const UNDO_RANGE: RangeInclusive<usize> = 0..=1000;
+const BUFFER_SECONDS_RANGE: RangeInclusive<f32> = 0.5..=30.0;
+const EXPORT_LOOPS_RANGE: RangeInclusive<u32> = 1..=1000;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -42,9 +51,78 @@ pub struct Settings {
 	pub engine: EngineSettings,
 	pub synth: SynthSettings,
 	pub metronome: MetronomeSettings,
+	pub sequencer: SequencerSettings,
+	pub drums: DrumKitSettings,
+	pub sampler: SamplerSettings,
+	pub recording: RecordingSettings,
+	pub editor: EditorSettings,
+	pub export: ExportSettings,
+	pub browser: BrowserSettings,
+	pub project: ProjectSettings,
 	pub ui: UiSettings,
 	pub theme: ThemeSettings,
 	pub keyboard: KeyboardSettings,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SequencerSettings {
+	pub steps_per_beat: u32,
+	pub pattern_steps: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DrumKitSettings {
+	pub kick: DrumParams,
+	pub snare: DrumParams,
+	pub hi_hat: DrumParams,
+	pub clap: DrumParams,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SamplerSettings {
+	pub voices: usize,
+	pub release_ms: f32,
+	pub root_note: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecordingSettings {
+	pub input_device: Option<String>,
+	pub buffer_seconds: f32,
+	pub play_while_recording: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EditorSettings {
+	pub undo_levels: usize,
+	pub normalize_target_db: f32,
+	pub gain_step_db: f32,
+	pub summary_block_frames: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportSettings {
+	pub loops: u32,
+	pub tail_seconds: f32,
+	pub format: WavFormat,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+	pub sample_folders: Vec<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+	pub default_channels: Vec<InstrumentKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +142,7 @@ pub struct EngineSettings {
 	pub gain_ramp_ms: f32,
 	pub max_block_frames: usize,
 	pub command_queue_capacity: usize,
+	pub max_channels: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -96,9 +175,17 @@ pub struct UiSettings {
 	pub refresh_rate_hz: u32,
 	pub meter_floor_db: f32,
 	pub meter_falloff_db_per_second: f32,
-	pub piano_base_octave: u8,
-	pub piano_octaves: u8,
-	pub piano_height: f32,
+	pub keyboard_octave: u8,
+	pub show_browser: bool,
+	pub show_inspector: bool,
+	pub show_mixer: bool,
+	pub browser_width: f32,
+	pub inspector_width: f32,
+	pub mixer_height: f32,
+	pub piano_roll_lowest_note: u8,
+	pub piano_roll_highest_note: u8,
+	pub piano_roll_row_height: f32,
+	pub step_width: f32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -112,6 +199,12 @@ pub struct ThemeSettings {
 	pub meter_high_threshold_db: f32,
 	pub white_key: Rgb,
 	pub black_key: Rgb,
+	pub step_off: Rgb,
+	pub step_off_alternate: Rgb,
+	pub note: Rgb,
+	pub waveform: Rgb,
+	pub selection: Rgb,
+	pub playhead: Rgb,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -178,6 +271,7 @@ impl Settings {
 		engine.beats_per_bar = clamp_range(engine.beats_per_bar, &BEATS_PER_BAR_RANGE);
 		engine.max_block_frames = clamp_range(engine.max_block_frames, &BLOCK_FRAMES_RANGE);
 		engine.command_queue_capacity = clamp_range(engine.command_queue_capacity, &QUEUE_CAPACITY_RANGE);
+		engine.max_channels = clamp_range(engine.max_channels, &CHANNEL_RANGE);
 
 		let synth = &mut self.synth;
 		synth.max_voices = clamp_range(synth.max_voices, &VOICE_RANGE);
@@ -193,10 +287,28 @@ impl Settings {
 		let metronome = &mut self.metronome;
 		metronome.gain_db = clamp_finite(metronome.gain_db, &GAIN_DB_RANGE, defaults.metronome.gain_db);
 
+		let sequencer = &mut self.sequencer;
+		sequencer.steps_per_beat = clamp_range(sequencer.steps_per_beat, &STEPS_PER_BEAT_RANGE);
+		sequencer.pattern_steps = clamp_range(sequencer.pattern_steps, &PATTERN_STEPS_RANGE);
+
+		self.sampler.voices = clamp_range(self.sampler.voices, &VOICE_RANGE);
+		self.editor.undo_levels = clamp_range(self.editor.undo_levels, &UNDO_RANGE);
+		self.editor.summary_block_frames = self.editor.summary_block_frames.max(16);
+		self.export.loops = clamp_range(self.export.loops, &EXPORT_LOOPS_RANGE);
+		self.recording.buffer_seconds = clamp_finite(
+			self.recording.buffer_seconds,
+			&BUFFER_SECONDS_RANGE,
+			defaults.recording.buffer_seconds,
+		);
+
 		let ui = &mut self.ui;
 		ui.refresh_rate_hz = clamp_range(ui.refresh_rate_hz, &REFRESH_RATE_RANGE);
-		ui.piano_base_octave = clamp_range(ui.piano_base_octave, &OCTAVE_RANGE);
-		ui.piano_octaves = clamp_range(ui.piano_octaves, &PIANO_OCTAVES_RANGE);
+		ui.keyboard_octave = clamp_range(ui.keyboard_octave, &OCTAVE_RANGE);
+
+		if ui.piano_roll_lowest_note >= ui.piano_roll_highest_note {
+			ui.piano_roll_lowest_note = defaults.ui.piano_roll_lowest_note;
+			ui.piano_roll_highest_note = defaults.ui.piano_roll_highest_note;
+		}
 
 		self
 	}
@@ -220,7 +332,8 @@ impl Default for EngineSettings {
 			master_gain_db: 0.0,
 			gain_ramp_ms: 20.0,
 			max_block_frames: 256,
-			command_queue_capacity: 1024,
+			command_queue_capacity: 4096,
+			max_channels: 64,
 		}
 	}
 }
@@ -259,9 +372,114 @@ impl Default for UiSettings {
 			refresh_rate_hz: 60,
 			meter_floor_db: -60.0,
 			meter_falloff_db_per_second: 24.0,
-			piano_base_octave: 4,
-			piano_octaves: 3,
-			piano_height: 140.0,
+			keyboard_octave: 4,
+			show_browser: true,
+			show_inspector: true,
+			show_mixer: true,
+			browser_width: 220.0,
+			inspector_width: 300.0,
+			mixer_height: 250.0,
+			piano_roll_lowest_note: 36,
+			piano_roll_highest_note: 84,
+			piano_roll_row_height: 14.0,
+			step_width: 28.0,
+		}
+	}
+}
+
+impl Default for SequencerSettings {
+	fn default() -> Self {
+		Self {
+			steps_per_beat: 4,
+			pattern_steps: 16,
+		}
+	}
+}
+
+impl Default for DrumKitSettings {
+	fn default() -> Self {
+		Self {
+			kick: DrumParams::kick(),
+			snare: DrumParams::snare(),
+			hi_hat: DrumParams::hi_hat(),
+			clap: DrumParams::clap(),
+		}
+	}
+}
+
+impl DrumKitSettings {
+	pub fn for_kind(&self, kind: InstrumentKind) -> DrumParams {
+		match kind {
+			InstrumentKind::Snare => self.snare,
+			InstrumentKind::HiHat => self.hi_hat,
+			InstrumentKind::Clap => self.clap,
+			_ => self.kick,
+		}
+	}
+}
+
+impl Default for SamplerSettings {
+	fn default() -> Self {
+		Self {
+			voices: 16,
+			release_ms: 8.0,
+			root_note: 60,
+		}
+	}
+}
+
+impl Default for RecordingSettings {
+	fn default() -> Self {
+		Self {
+			input_device: None,
+			buffer_seconds: 4.0,
+			play_while_recording: false,
+		}
+	}
+}
+
+impl Default for EditorSettings {
+	fn default() -> Self {
+		Self {
+			undo_levels: 32,
+			normalize_target_db: -0.3,
+			gain_step_db: 3.0,
+			summary_block_frames: 256,
+		}
+	}
+}
+
+impl Default for ExportSettings {
+	fn default() -> Self {
+		Self {
+			loops: 4,
+			tail_seconds: 2.0,
+			format: WavFormat::Pcm24,
+		}
+	}
+}
+
+impl Default for BrowserSettings {
+	fn default() -> Self {
+		Self {
+			sample_folders: UserDirs::new()
+				.and_then(|dirs| dirs.audio_dir().map(Path::to_path_buf))
+				.into_iter()
+				.collect(),
+		}
+	}
+}
+
+impl Default for ProjectSettings {
+	fn default() -> Self {
+		Self {
+			default_channels: vec![
+				InstrumentKind::Kick,
+				InstrumentKind::Clap,
+				InstrumentKind::HiHat,
+				InstrumentKind::Snare,
+				InstrumentKind::Synth,
+			],
 		}
 	}
 }
@@ -277,6 +495,12 @@ impl Default for ThemeSettings {
 			meter_high_threshold_db: -3.0,
 			white_key: Rgb::new(0xEE, 0xEE, 0xEE),
 			black_key: Rgb::new(0x22, 0x22, 0x26),
+			step_off: Rgb::new(0x3A, 0x3F, 0x47),
+			step_off_alternate: Rgb::new(0x4A, 0x40, 0x3A),
+			note: Rgb::new(0x7C, 0xD9, 0x8B),
+			waveform: Rgb::new(0x6F, 0xC3, 0xFF),
+			selection: Rgb::new(0x2E, 0x5A, 0x88),
+			playhead: Rgb::new(0xFF, 0xFF, 0xFF),
 		}
 	}
 }

@@ -13,6 +13,9 @@ pub enum AudioError {
 	#[error("no audio output device is available")]
 	NoOutputDevice,
 
+	#[error("no microphone or other input device is available")]
+	NoInputDevice,
+
 	#[error("the audio device does not support {0} samples")]
 	UnsupportedSampleFormat(SampleFormat),
 

@@ -7,6 +7,7 @@ use crate::dsp::units::gain_to_db;
 const SEGMENTS: usize = 24;
 const SEGMENT_GAP: f32 = 1.0;
 const CLIP_DB: f32 = 0.0;
+const CLIP_INDICATOR: f32 = 4.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct LevelMeter {
@@ -49,32 +50,50 @@ impl LevelMeter {
 			self.clipped = false;
 		}
 
+		self.paint(ui, theme, rect);
+
+		response.on_hover_text(format!("{:.1} dB", self.level_db))
+	}
+
+	fn paint(&self, ui: &Ui, theme: &Theme, rect: Rect) {
 		let painter = ui.painter_at(rect);
-		let visuals = ui.visuals();
-
-		painter.rect_filled(rect, CornerRadius::same(2), visuals.extreme_bg_color);
-
+		let vertical = rect.height() > rect.width();
 		let range = CLIP_DB - self.floor_db;
-		let segment_width = rect.width() / SEGMENTS as f32;
 		let lit = ((self.level_db - self.floor_db) / range * SEGMENTS as f32).ceil() as usize;
+
+		painter.rect_filled(rect, CornerRadius::same(2), ui.visuals().extreme_bg_color);
 
 		for index in 0..lit.min(SEGMENTS) {
 			let segment_db = self.floor_db + range * (index as f32 + 1.0) / SEGMENTS as f32;
-			let left = rect.left() + index as f32 * segment_width;
-			let segment = Rect::from_min_max(
-				egui::pos2(left + SEGMENT_GAP, rect.top() + SEGMENT_GAP),
-				egui::pos2(left + segment_width - SEGMENT_GAP, rect.bottom() - SEGMENT_GAP),
-			);
+			let segment = if vertical {
+				let height = rect.height() / SEGMENTS as f32;
+				let bottom = rect.bottom() - index as f32 * height;
+
+				Rect::from_min_max(
+					egui::pos2(rect.left() + SEGMENT_GAP, bottom - height + SEGMENT_GAP),
+					egui::pos2(rect.right() - SEGMENT_GAP, bottom - SEGMENT_GAP),
+				)
+			} else {
+				let width = rect.width() / SEGMENTS as f32;
+				let left = rect.left() + index as f32 * width;
+
+				Rect::from_min_max(
+					egui::pos2(left + SEGMENT_GAP, rect.top() + SEGMENT_GAP),
+					egui::pos2(left + width - SEGMENT_GAP, rect.bottom() - SEGMENT_GAP),
+				)
+			};
 
 			painter.rect_filled(segment, CornerRadius::ZERO, theme.meter_color(segment_db));
 		}
 
 		if self.clipped {
-			let indicator = Rect::from_min_max(egui::pos2(rect.right() - 4.0, rect.top()), rect.max);
+			let indicator = if vertical {
+				Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + CLIP_INDICATOR))
+			} else {
+				Rect::from_min_max(egui::pos2(rect.right() - CLIP_INDICATOR, rect.top()), rect.max)
+			};
 
 			painter.rect_filled(indicator, CornerRadius::ZERO, theme.meter_high);
 		}
-
-		response.on_hover_text(format!("{:.1} dB — click to reset clip", self.level_db))
 	}
 }

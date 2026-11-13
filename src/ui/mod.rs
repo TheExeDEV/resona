@@ -1,12 +1,40 @@
+pub mod actions;
+pub mod browser;
+pub mod channel_rack;
+pub mod icons;
+pub mod inspector;
 pub mod keymap;
+pub mod knob;
 pub mod level_meter;
-pub mod piano;
+pub mod menu_bar;
+pub mod meters;
+pub mod mixer;
+pub mod piano_roll;
+pub mod sound_editor;
 pub mod status_bar;
-pub mod synth_panel;
 pub mod theme;
-pub mod transport_bar;
+pub mod toolbar;
 
+pub use actions::{CenterTab, UiAction, Window};
 pub use keymap::Keymap;
+pub use knob::Knob;
 pub use level_meter::LevelMeter;
-pub use piano::Piano;
+pub use meters::Meters;
+pub use sound_editor::SoundEditor;
 pub use theme::Theme;
+pub use toolbar::TransportStatus;
+
+use crate::config::Settings;
+use crate::engine::EngineCommand;
+use crate::project::Project;
+
+#[derive(Debug)]
+pub struct Studio<'a> {
+	pub settings: &'a mut Settings,
+	pub project: &'a mut Project,
+	pub meters: &'a mut Meters,
+	pub theme: &'a Theme,
+	pub status: &'a TransportStatus,
+	pub commands: &'a mut Vec<EngineCommand>,
+	pub actions: &'a mut Vec<UiAction>,
+}

@@ -12,6 +12,12 @@ pub struct Theme {
 	pub meter_high_threshold_db: f32,
 	pub white_key: Color32,
 	pub black_key: Color32,
+	pub step_off: Color32,
+	pub step_off_alternate: Color32,
+	pub note: Color32,
+	pub waveform: Color32,
+	pub selection: Color32,
+	pub playhead: Color32,
 }
 
 impl Theme {
@@ -25,6 +31,12 @@ impl Theme {
 			meter_high_threshold_db: settings.meter_high_threshold_db,
 			white_key: color(settings.white_key),
 			black_key: color(settings.black_key),
+			step_off: color(settings.step_off),
+			step_off_alternate: color(settings.step_off_alternate),
+			note: color(settings.note),
+			waveform: color(settings.waveform),
+			selection: color(settings.selection),
+			playhead: color(settings.playhead),
 		}
 	}
 

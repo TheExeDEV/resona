@@ -80,7 +80,7 @@ impl Metronome {
 			let trigger_offset = (trigger_frame - start_frame) as usize;
 
 			self.render_tail(&mut output[offset..trigger_offset]);
-			self.trigger(beat % u64::from(beats_per_bar.max(1)) == 0);
+			self.trigger(beat.is_multiple_of(u64::from(beats_per_bar.max(1))));
 
 			offset = trigger_offset;
 			beat += 1;

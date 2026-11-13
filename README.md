@@ -11,17 +11,29 @@ very little CPU and memory, and works the same on Windows, macOS and Linux.
 
 ## Features
 
+- **Studio workspace.** Opens full screen with a menu bar, transport toolbar,
+  browser, channel rack, piano roll, sound editor, mixer and inspector.
+- **Channel rack.** Synth, kick, snare, hi-hat, clap and sampler channels with a
+  step sequencer, per-channel volume, pan, mute and solo.
+- **Piano roll.** Notes with pitch and length for every channel; the step
+  sequencer and the piano roll edit the same pattern.
+- **Mixer and effects.** Every channel and the master bus has a chain of up to
+  eight inserts: filter, three-band equalizer, compressor, distortion, delay
+  and reverb, each with knobs, bypass and reordering.
+- **Recorder and sound editor.** Record from the microphone, then trim, delete,
+  silence, normalize, reverse, fade, change gain, invert or apply any effect
+  offline, with undo. Open and save WAV files, preview the selection and send
+  the result to the channel rack as a sampler.
+- **Export.** Render the pattern to a 16-bit, 24-bit or 32-bit float WAV file.
 - **Real-time audio engine.** The audio thread never allocates, locks or
-  blocks. The interface sends commands through a lock-free queue and reads
-  levels through atomics.
-- **Instruments.** A polyphonic synth with anti-aliased (PolyBLEP) oscillators
-  and ADSR envelopes, plus a sample-accurate metronome.
-- **Transport.** Play, pause, stop and seek, tempo from 10 to 999 BPM, and a
-  bar/beat/tick display.
+  blocks. Commands travel through a lock-free queue, replaced effects and
+  samples are sent back to be freed on the interface thread, and meters, the
+  playhead and CPU load are read through atomics.
 - **Low overhead.** The window repaints only when something changes, audio is
-  processed in blocks, and buffers are allocated once.
-- **Fully configurable.** Tempo, buffer size, polyphony, key bindings, colors
-  and refresh rate all live in `settings.toml`.
+  processed in blocks with sample-accurate step timing, and buffers are
+  allocated once.
+- **Fully configurable.** Tempo, pattern length, buffer size, polyphony, drum
+  sounds, key bindings, colors, panel sizes and more live in `settings.toml`.
 
 ## Installation
 
@@ -62,18 +74,19 @@ While the repository is private, the installer needs a GitHub token: set
 ## Architecture
 
 ```
- ┌──────────────── UI thread (egui) ────────────────┐
- │  ui::*  →  app::ResonaApp  →  EngineHandle       │
- └───────────────┬──────────────────────▲───────────┘
-       commands  │ rtrb (lock-free)     │ atomics (playhead, peaks, voices)
- ┌───────────────▼──────────────────────┴───────────┐
- │  Audio thread (cpal callback)                    │
- │  engine::Engine                                  │
- │    ├─ Transport                                  │
- │    ├─ Instruments                                │
- │    ├─ Metronome                                  │
- │    └─ Master (smoothed gain)                     │
- └──────────────────────────────────────────────────┘
+ ┌──────────────────── UI thread (egui) ─────────────────────┐
+ │  ui::*  →  app::ResonaApp  →  project::Project            │
+ │                                   │ commands              │
+ │                              EngineHandle ◀── garbage ──┐ │
+ └───────────────────┬──────────────────▲──────────────────┼─┘
+          rtrb queue │                  │ atomics          │ rtrb queue
+ ┌───────────────────▼──────────────────┴──────────────────┴─┐
+ │  Audio thread (cpal callback)        engine::Engine        │
+ │    Transport ─ step grid ─▶ Channels (synth/drum/sampler)  │
+ │                               └─ inserts ─ gain/pan ─┐     │
+ │    Metronome, preview ─────────────────────────────▶ Master│
+ └────────────────────────────────────────────────────────────┘
+ Microphone ─▶ audio::AudioInput ─ rtrb ─▶ app::Recorder ─▶ sound editor
 ```
 
 ## Project layout
@@ -85,10 +98,13 @@ src/
   app/             wires settings, audio and the interface together
   audio/           device I/O through cpal
   config/          settings and their location on disk
-  dsp/             oscillators, envelopes, smoothing, unit conversions
-  engine/          real-time renderer, commands, telemetry, transport
-  instruments/     synth, voices, metronome
-  ui/              panels and widgets
+  dsp/             oscillators, filters, envelopes, delay lines, units
+  effects/         filter, equalizer, compressor, distortion, delay, reverb
+  engine/          real-time renderer, channels, inserts, sequencer, telemetry
+  instruments/     synth, drums, sampler, metronome
+  project/         channels, patterns and effect chains edited by the UI
+  sound/           audio clips, WAV files, editing operations, waveform summary
+  ui/              menu, toolbar, browser, rack, piano roll, mixer, editor
 tests/             integration tests, kept apart from the sources
 installer/         Resona Installer (separate crate) and install scripts
 .github/workflows/ CI and release builds
@@ -96,7 +112,7 @@ installer/         Resona Installer (separate crate) and install scripts
 
 ## Building
 
-Requires Rust 1.85 or newer.
+Requires Rust 1.88 or newer.
 
 ```bash
 cargo run --release
@@ -136,23 +152,26 @@ Delete the file to restore the defaults.
 | Play / stop        | `Space`                                                |
 | Play notes         | `Z S X D C V G B H N J M`, `Q 2 W 3 E R 5 T 6 Y 7 U`   |
 | Octave down / up   | `-` / `=`                                              |
+| Open piano roll    | double-click a channel                                 |
+| Zoom sound editor  | mouse wheel                                            |
+| Fine knob control  | `Shift` + drag, double-click to reset                  |
 
-Notes use physical key positions, so the layout works with any keyboard language.
+Notes play on the selected channel and use physical key positions, so the
+layout works with any keyboard language.
 
 ## Roadmap
 
-- [x] **Core:** audio output, transport, metronome, polyphonic synth, level
-      meter, settings, CI on three platforms
-- [ ] **Studio workspace:** full-screen layout, menu bar, toolbar, browser,
-      CPU meter
-- [ ] **Channel rack:** synth, drum and sampler channels with a step sequencer
-- [ ] **Mixer:** per-channel volume, pan, mute and solo, insert effects (filter,
-      EQ, compressor, distortion, delay, reverb), master bus
-- [ ] **Recorder and sound editor:** microphone recording, waveform view,
-      trim, cut, fades, normalize, reverse, offline effects, WAV import and export
-- [ ] **Piano roll:** note editing per channel
-- [ ] **Playlist:** arranging patterns and audio clips into a song, automation
-- [ ] **Projects:** save and load, undo and redo, song export
+- [x] **Core:** audio engine, transport, metronome, settings, CI on three platforms
+- [x] **Studio workspace:** full-screen layout, menu bar, toolbar, browser, CPU meter
+- [x] **Channel rack:** synth, drum and sampler channels with a step sequencer
+- [x] **Piano roll:** notes with pitch and length per channel
+- [x] **Mixer:** volume, pan, mute, solo and eight insert effects per track
+- [x] **Recorder and sound editor:** microphone recording, editing, undo, WAV
+- [x] **Installer:** detects the platform, installs, updates and removes
+- [ ] **Playlist:** arrange patterns and audio clips into a song, automation
+- [ ] **Projects:** save and load, undo and redo across the whole project
+- [ ] **More formats:** FLAC, MP3 and OGG import, resampling on load
+- [ ] **More instruments and effects:** multi-oscillator synth, chorus, limiter
 - [ ] **Plugins:** CLAP hosting, then VST3
 
 ## Releasing
