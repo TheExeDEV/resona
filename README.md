@@ -1,113 +1,136 @@
 # Resona
 
-Лёгкая кроссплатформенная цифровая звуковая рабочая станция (DAW) на Rust.
-Цель — инструмент для записи, сочинения и редактирования музыки, который
-запускается мгновенно, почти не нагружает систему и одинаково работает
-на Windows, macOS и Linux.
+[![CI](https://github.com/TheExeDEV/resona/actions/workflows/ci.yml/badge.svg)](https://github.com/TheExeDEV/resona/actions/workflows/ci.yml)
 
-## Принципы
+Resona is a lightweight, cross-platform digital audio workstation written in Rust.
+It is built to record, create, shape and arrange sound, starts instantly, uses
+very little CPU and memory, and works the same on Windows, macOS and Linux.
 
-- **Реальное время прежде всего.** В аудиопотоке нет выделений памяти,
-  блокировок, файлового ввода-вывода и паник. Все буферы выделяются заранее.
-- **Минимальная нагрузка.** Интерфейс перерисовывается только по событию,
-  а во время воспроизведения — с частотой из настроек. Обработка звука
-  идёт блоками, а не по одному сэмплу.
-- **Ничего не захардкожено.** Темп, размер буфера, полифония, раскладка
-  клавиатуры, цвета и частота обновления берутся из `settings.toml`.
-- **Тестируемость.** Движок рендерит звук без звуковой карты, поэтому
-  вся DSP-логика покрыта тестами и проверяется в CI на трёх ОС.
+> **Status:** early development. The real-time core works. The studio
+> workspace is being built step by step (see the [roadmap](#roadmap)).
 
-## Архитектура
+## Features
+
+- **Real-time audio engine.** The audio thread never allocates, locks or
+  blocks. The interface sends commands through a lock-free queue and reads
+  levels through atomics.
+- **Instruments.** A polyphonic synth with anti-aliased (PolyBLEP) oscillators
+  and ADSR envelopes, plus a sample-accurate metronome.
+- **Transport.** Play, pause, stop and seek, tempo from 10 to 999 BPM, and a
+  bar/beat/tick display.
+- **Low overhead.** The window repaints only when something changes, audio is
+  processed in blocks, and buffers are allocated once.
+- **Fully configurable.** Tempo, buffer size, polyphony, key bindings, colors
+  and refresh rate all live in `settings.toml`.
+
+## Architecture
 
 ```
- ┌────────────── GUI-поток (egui) ──────────────┐
- │  ui::*  →  app::ResonaApp  →  EngineHandle   │
- └───────────────┬───────────────────▲──────────┘
-     команды     │ rtrb (lock-free)  │ атомики (позиция, пики, голоса)
- ┌───────────────▼───────────────────┴──────────┐
- │  Аудиопоток (cpal callback)                  │
- │  engine::Engine                              │
- │    ├─ Transport   (темп, позиция, такт)      │
- │    ├─ Synth       (полифония, ADSR, PolyBLEP)│
- │    ├─ Metronome                              │
- │    └─ Master      (сглаженная громкость)     │
- └──────────────────────────────────────────────┘
+ ┌──────────────── UI thread (egui) ────────────────┐
+ │  ui::*  →  app::ResonaApp  →  EngineHandle       │
+ └───────────────┬──────────────────────▲───────────┘
+       commands  │ rtrb (lock-free)     │ atomics (playhead, peaks, voices)
+ ┌───────────────▼──────────────────────┴───────────┐
+ │  Audio thread (cpal callback)                    │
+ │  engine::Engine                                  │
+ │    ├─ Transport                                  │
+ │    ├─ Instruments                                │
+ │    ├─ Metronome                                  │
+ │    └─ Master (smoothed gain)                     │
+ └──────────────────────────────────────────────────┘
 ```
 
-## Структура проекта
+## Project layout
 
 ```
 src/
-  main.rs            точка входа
-  lib.rs             корень библиотеки (используется тестами)
-  app/               связывает настройки, аудио и интерфейс
-  audio/             вывод звука через cpal, выбор устройства
-  config/            настройки и пути к файлам
-  dsp/               осцилляторы, огибающие, сглаживание, единицы
-  engine/            движок реального времени, команды, телеметрия
-  instruments/       синтезатор, голоса, метроном
-  ui/                панели и виджеты интерфейса
-tests/               интеграционные тесты (отдельно от исходников)
-.github/workflows/   CI и сборка релизов
+  main.rs          entry point
+  lib.rs           library root (used by the tests)
+  app/             wires settings, audio and the interface together
+  audio/           device I/O through cpal
+  config/          settings and their location on disk
+  dsp/             oscillators, envelopes, smoothing, unit conversions
+  engine/          real-time renderer, commands, telemetry, transport
+  instruments/     synth, voices, metronome
+  ui/              panels and widgets
+tests/             integration tests, kept apart from the sources
+.github/workflows/ CI and release builds
 ```
 
-## Сборка
+## Building
 
-Нужен Rust 1.85+.
+Requires Rust 1.85 or newer.
 
 ```bash
 cargo run --release
 ```
 
-Linux дополнительно требует заголовки ALSA:
+On Linux, install the ALSA headers first:
 
 ```bash
-sudo apt install libasound2-dev
+sudo apt install libasound2-dev pkg-config
 ```
 
-Тесты и проверки:
+Checks that CI runs:
 
 ```bash
-cargo test
+cargo fmt --all --check
 cargo clippy --all-targets -- -D warnings
-cargo fmt --check
+cargo test
 ```
 
-## Настройки
+## Configuration
 
-При первом запуске создаётся `settings.toml`:
+On first launch Resona writes `settings.toml` to the platform config directory
+and prints the exact path to the log:
 
-| ОС      | Путь                                                  |
-|---------|-------------------------------------------------------|
-| Windows | `%APPDATA%\Resona\config\settings.toml`               |
+| OS      | Location                                             |
+|---------|------------------------------------------------------|
+| Windows | `%APPDATA%\Resona\config\settings.toml`              |
 | macOS   | `~/Library/Application Support/<bundle id>/settings.toml` |
-| Linux   | `~/.config/resona/settings.toml`                      |
+| Linux   | `~/.config/resona/settings.toml`                     |
 
-Точный путь печатается в лог при запуске. Удалите файл, чтобы вернуть
-значения по умолчанию.
+Delete the file to restore the defaults.
 
-## Управление
+## Keyboard
 
-| Действие               | Клавиши                         |
-|------------------------|---------------------------------|
-| Play / Stop            | `Space`                         |
-| Играть ноты            | `Z S X D C V G B H N J M`, `Q 2 W 3 E R 5 T 6 Y 7 U` |
-| Октава ниже / выше     | `-` / `=`                       |
+| Action             | Keys                                                   |
+|--------------------|--------------------------------------------------------|
+| Play / stop        | `Space`                                                |
+| Play notes         | `Z S X D C V G B H N J M`, `Q 2 W 3 E R 5 T 6 Y 7 U`   |
+| Octave down / up   | `-` / `=`                                              |
 
-## Дорожная карта
+Notes use physical key positions, so the layout works with any keyboard language.
 
-- [x] **0.1 — Ядро.** Аудиовывод, транспорт, метроном, полифонический
-      синтезатор, экранная клавиатура, индикатор уровня, настройки.
-- [ ] **0.2 — Сэмплы.** Загрузка WAV/FLAC/MP3 (`symphonia`), ресэмплинг
-      (`rubato`), аудиоклипы на таймлайне, отрисовка волны с mip-уровнями.
-- [ ] **0.3 — Дорожки и микшер.** Несколько дорожек, громкость, панорама,
-      mute/solo, шины, индикаторы на каждой дорожке.
-- [ ] **0.4 — Запись.** Запись с микрофона, мониторинг, компенсация задержки.
-- [ ] **0.5 — Piano roll и MIDI.** Паттерны, редактор нот, MIDI-вход (`midir`).
-- [ ] **0.6 — Эффекты.** EQ, компрессор, delay, reverb, автоматизация.
-- [ ] **0.7 — Проекты.** Сохранение и загрузка, undo/redo, экспорт в WAV.
-- [ ] **0.8 — Плагины.** Хостинг CLAP, затем VST3.
+## Roadmap
 
-## Лицензия
+- [x] **Core:** audio output, transport, metronome, polyphonic synth, level
+      meter, settings, CI on three platforms
+- [ ] **Studio workspace:** full-screen layout, menu bar, toolbar, browser,
+      CPU meter
+- [ ] **Channel rack:** synth, drum and sampler channels with a step sequencer
+- [ ] **Mixer:** per-channel volume, pan, mute and solo, insert effects (filter,
+      EQ, compressor, distortion, delay, reverb), master bus
+- [ ] **Recorder and sound editor:** microphone recording, waveform view,
+      trim, cut, fades, normalize, reverse, offline effects, WAV import and export
+- [ ] **Piano roll:** note editing per channel
+- [ ] **Playlist:** arranging patterns and audio clips into a song, automation
+- [ ] **Projects:** save and load, undo and redo, song export
+- [ ] **Plugins:** CLAP hosting, then VST3
 
-MIT
+## Security
+
+See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in this project, as defined in the Apache-2.0 license, is dual
+licensed as above, without any additional terms or conditions.
