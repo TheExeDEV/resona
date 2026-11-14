@@ -2,7 +2,7 @@ use eframe::egui::{
 	self, Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 
-use super::Theme;
+use super::{Spectrum, Theme};
 use crate::effects::{EffectKind, ParamValues};
 
 const HEIGHT: f32 = 150.0;
@@ -53,6 +53,7 @@ pub fn show(
 	values: &ParamValues,
 	sample_rate: f32,
 	id: Id,
+	spectrum: Option<&Spectrum>,
 ) -> Vec<(usize, f32)> {
 	let mut changes = Vec::new();
 	let bands = kind.bands();
@@ -68,6 +69,10 @@ pub fn show(
 	let specs = kind.params();
 
 	painter.rect_filled(rect, CornerRadius::same(theme.corner_radius), theme.background);
+	if let Some(spectrum) = spectrum {
+		spectrum.paint_curve(&painter, rect.shrink(1.0), theme.waveform, 0.0);
+	}
+
 	paint_grid(&painter, &axes, ui);
 
 	let columns = rect.width().max(2.0) as usize;

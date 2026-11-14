@@ -15,6 +15,8 @@ const POSITION_FONT_SIZE: f32 = 20.0;
 const RECORD_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 const PATTERN_STEPS_RANGE: std::ops::RangeInclusive<u32> = 1..=256;
 const PATTERN_PICKER_WIDTH: f32 = 140.0;
+const ANALYZER_SIZE: egui::Vec2 = vec2(180.0, 28.0);
+const ANALYZER_BARS: usize = 36;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TransportStatus {
@@ -40,6 +42,7 @@ pub fn show(ui: &mut Ui, studio: &mut Studio<'_>) {
 		ui.separator();
 		master_gain(ui, studio.project, studio.commands);
 		master_meters(ui, studio.meters, studio.theme);
+		analyzer(ui, studio);
 		ui.separator();
 		ui.label(RichText::new(format!("CPU {:>3.0}%", studio.meters.cpu_load * 100.0)).monospace())
 			.on_hover_text("Share of the audio deadline used by the engine");
@@ -242,6 +245,16 @@ fn master_meters(ui: &mut Ui, meters: &mut Meters, theme: &Theme) {
 		for meter in &mut meters.master {
 			meter.show(ui, theme, METER_SIZE);
 		}
+	});
+}
+
+fn analyzer(ui: &mut Ui, studio: &Studio<'_>) {
+	lcd(ui, studio.theme, |ui| {
+		let (rect, response) = ui.allocate_exact_size(ANALYZER_SIZE, egui::Sense::hover());
+		studio
+			.spectrum
+			.paint_bars(&ui.painter_at(rect), rect, studio.theme, ANALYZER_BARS);
+		response.on_hover_text("Master spectrum");
 	});
 }
 

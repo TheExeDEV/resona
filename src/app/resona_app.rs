@@ -19,8 +19,8 @@ use crate::ui::playlist::PlaylistState;
 use crate::ui::start_screen::{StartAction, StartScreen, Template};
 use crate::ui::status_bar::{AudioStatus, StatusLine};
 use crate::ui::{
-	CenterTab, Keymap, Meters, SoundEditor, Studio, Theme, TransportStatus, UiAction, Window, channel_rack,
-	menu_bar, mixer, piano_roll, playlist, status_bar, toolbar,
+	CenterTab, Keymap, Meters, SoundEditor, Spectrum, Studio, Theme, TransportStatus, UiAction, Window,
+	channel_rack, menu_bar, mixer, piano_roll, playlist, status_bar, toolbar,
 };
 
 const FALLBACK_SAMPLE_RATE: u32 = 48_000;
@@ -50,6 +50,7 @@ pub struct ResonaApp {
 	keymap: Keymap,
 	note_input: NoteInput,
 	meters: Meters,
+	spectrum: Spectrum,
 	browser: Browser,
 	editor: SoundEditor,
 	piano_roll: PianoRollState,
@@ -94,6 +95,7 @@ impl ResonaApp {
 			keymap: Keymap::from_settings(&settings.keyboard),
 			note_input: NoteInput::new(settings.ui.keyboard_octave, settings.synth.default_velocity),
 			meters: Meters::new(&settings.ui, max_channels),
+			spectrum: Spectrum::new(&settings.ui, sample_rate),
 			editor: SoundEditor::new(&settings.editor, sample_rate as u32),
 			playlist: PlaylistState::new(settings.ui.playlist_step_width, settings.ui.playlist_track_height),
 			start: StartScreen::new(&settings.project),
@@ -263,6 +265,12 @@ impl ResonaApp {
 
 		self.last_frame_time = Some(now);
 		self.meters.update(telemetry, input_peak, self.elapsed);
+
+		if let Ok(session) = &mut self.audio {
+			session.handle.drain_analysis(self.spectrum.incoming_mut());
+		}
+
+		self.spectrum.update(self.elapsed);
 	}
 
 	fn flush_commands(&mut self) {
@@ -290,6 +298,7 @@ impl ResonaApp {
 			|| voices > 0
 			|| self.settings_window.is_testing()
 			|| self.meters.is_animating()
+			|| self.spectrum.is_active()
 			|| self.note_input.any_held();
 
 		if animating {
@@ -572,6 +581,7 @@ impl ResonaApp {
 				self.project.set_sample_rate(sample_rate);
 				self.project.set_max_channels(max_channels);
 				self.meters = Meters::new(&self.settings.ui, max_channels);
+				self.spectrum = Spectrum::new(&self.settings.ui, sample_rate);
 				self.project.sync_all(&mut self.commands);
 				self.commands
 					.push(EngineCommand::SetMetronome(self.settings.metronome.enabled));
@@ -810,6 +820,7 @@ impl ResonaApp {
 			settings: &mut self.settings,
 			project: &mut self.project,
 			meters: &mut self.meters,
+			spectrum: &self.spectrum,
 			theme: &self.theme,
 			status,
 			commands: &mut self.commands,

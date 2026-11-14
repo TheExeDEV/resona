@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use eframe::egui::{CollapsingHeader, ComboBox, DragValue, Frame, RichText, ScrollArea, TextEdit, Ui};
+use eframe::egui::{
+	Align, Button, CollapsingHeader, ComboBox, DragValue, Frame, Layout, RichText, ScrollArea, TextEdit, Ui,
+};
 
 use super::{Knob, Studio, UiAction, eq_graph};
 use crate::config::GAIN_DB_RANGE;
@@ -300,10 +302,16 @@ fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 		let effect = studio.project.inserts(target)[index];
 
 		Frame::group(ui.style()).show(ui, |ui| {
-			ui.horizontal(|ui| {
+			let mut removed = false;
+
+			let header = ui.horizontal(|ui| {
 				let mut enabled = !effect.bypass;
 
-				if ui.checkbox(&mut enabled, "").on_hover_text("Enable").changed() {
+				if ui
+					.checkbox(&mut enabled, "")
+					.on_hover_text("On / bypass")
+					.changed()
+				{
 					studio
 						.project
 						.set_insert_bypass(target, index, !enabled, studio.commands);
@@ -311,18 +319,61 @@ fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 
 				ui.label(RichText::new(effect.kind.label()).strong());
 
-				if ui.small_button("Up").clicked() {
-					studio.project.move_insert(target, index, true, studio.commands);
+				ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+					let delete = Button::new(RichText::new("Delete").color(ui.visuals().error_fg_color));
+
+					if ui.add(delete).on_hover_text("Remove this effect").clicked() {
+						studio.project.remove_insert(target, index, studio.commands);
+						removed = true;
+					}
+
+					if ui
+						.small_button("Down")
+						.on_hover_text("Move down the chain")
+						.clicked()
+					{
+						studio.project.move_insert(target, index, false, studio.commands);
+					}
+
+					if ui.small_button("Up").on_hover_text("Move up the chain").clicked() {
+						studio.project.move_insert(target, index, true, studio.commands);
+					}
+				});
+			});
+
+			header.response.context_menu(|ui| {
+				if ui
+					.button(if effect.bypass { "Turn on" } else { "Bypass" })
+					.clicked()
+				{
+					studio
+						.project
+						.set_insert_bypass(target, index, !effect.bypass, studio.commands);
+					ui.close();
 				}
 
-				if ui.small_button("Down").clicked() {
-					studio.project.move_insert(target, index, false, studio.commands);
+				if ui.button("Reset to defaults").clicked() {
+					for (param, spec) in effect.kind.params().iter().enumerate() {
+						studio
+							.project
+							.set_insert_value(target, index, param, spec.default, studio.commands);
+					}
+
+					ui.close();
 				}
 
-				if ui.small_button("x").clicked() {
+				ui.separator();
+
+				if ui.button("Delete effect").clicked() {
 					studio.project.remove_insert(target, index, studio.commands);
+					removed = true;
+					ui.close();
 				}
 			});
+
+			if removed {
+				return;
+			}
 
 			let sample_rate = studio.project.sample_rate();
 			let graph_id = ui.scope_id().with(("eq", target, index));
@@ -334,6 +385,7 @@ fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 				&effect.values,
 				sample_rate,
 				graph_id,
+				Some(studio.spectrum),
 			) {
 				studio
 					.project

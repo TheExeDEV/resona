@@ -182,3 +182,53 @@ fn parameter_values_are_clamped() {
 	assert_eq!(values.get(1), specs[1].min);
 	assert_eq!(values.get(3), specs[3].default);
 }
+
+#[test]
+fn flat_equalizers_have_a_flat_response() {
+	let frequencies = [50.0, 500.0, 5_000.0];
+
+	for kind in [EffectKind::Equalizer, EffectKind::ParametricEq] {
+		let curve = kind
+			.response_curve(&kind.default_values(), &frequencies, SAMPLE_RATE)
+			.unwrap();
+
+		for gain in curve {
+			assert!(gain.abs() < 0.5, "{kind:?} {gain}");
+		}
+	}
+}
+
+#[test]
+fn parametric_eq_curve_matches_its_processing() {
+	let kind = EffectKind::ParametricEq;
+	let mut values = kind.default_values();
+	values.set(3, 1_000.0);
+	values.set(4, 9.0);
+
+	let curve = kind
+		.response_curve(&values, &[1_000.0, 100.0], SAMPLE_RATE)
+		.unwrap();
+	let (processed, _) = process(kind, &values, &sine(1_000.0, 0.1));
+	let measured = 20.0 * (rms(&processed[FRAMES / 2..]) / rms(&sine(1_000.0, 0.1)[FRAMES / 2..])).log10();
+
+	assert!((curve[0] - 9.0).abs() < 0.5);
+	assert!(curve[1].abs() < 1.0);
+	assert!((measured - curve[0]).abs() < 0.5);
+}
+
+#[test]
+fn only_equalizers_have_bands() {
+	for kind in EffectKind::ALL {
+		let has_bands = !kind.bands().is_empty();
+
+		assert_eq!(
+			has_bands,
+			matches!(kind, EffectKind::Equalizer | EffectKind::ParametricEq)
+		);
+		assert_eq!(
+			kind.response_curve(&kind.default_values(), &[100.0], SAMPLE_RATE)
+				.is_some(),
+			has_bands
+		);
+	}
+}

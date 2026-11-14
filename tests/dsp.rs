@@ -216,3 +216,40 @@ fn smoothed_value_without_ramp_jumps() {
 	assert_eq!(value.current(), 0.75);
 	assert_eq!(SmoothedValue::ramp_samples_for(10.0, SAMPLE_RATE), 480);
 }
+
+#[test]
+fn fft_finds_a_sine_at_its_bin() {
+	let size = 1024;
+	let bin = 37;
+	let mut real: Vec<f32> = (0..size)
+		.map(|index| (std::f32::consts::TAU * bin as f32 * index as f32 / size as f32).sin())
+		.collect();
+	let mut imaginary = vec![0.0; size];
+
+	resona::dsp::fft::fft(&mut real, &mut imaginary);
+
+	let magnitudes: Vec<f32> = real
+		.iter()
+		.zip(&imaginary)
+		.take(size / 2)
+		.map(|(re, im)| (re * re + im * im).sqrt())
+		.collect();
+	let loudest = magnitudes
+		.iter()
+		.enumerate()
+		.max_by(|left, right| left.1.total_cmp(right.1))
+		.map(|(index, _)| index)
+		.unwrap();
+
+	assert_eq!(loudest, bin);
+	assert!((magnitudes[bin] - size as f32 / 2.0).abs() < 1.0);
+}
+
+#[test]
+fn hann_window_is_zero_at_the_edges() {
+	let window = resona::dsp::fft::hann_window(64);
+
+	assert!(window[0].abs() < 1e-6);
+	assert!(window[63].abs() < 1e-6);
+	assert!((window[32] - 1.0).abs() < 0.01);
+}

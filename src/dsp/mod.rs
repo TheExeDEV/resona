@@ -1,6 +1,7 @@
 mod biquad;
 mod delay_line;
 mod envelope;
+pub mod fft;
 mod noise;
 mod oscillator;
 pub mod pan;

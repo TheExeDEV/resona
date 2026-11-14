@@ -13,6 +13,7 @@ pub mod mixer;
 pub mod piano_roll;
 pub mod playlist;
 pub mod sound_editor;
+pub mod spectrum;
 pub mod start_screen;
 pub mod status_bar;
 pub mod theme;
@@ -25,6 +26,7 @@ pub use knob::Knob;
 pub use level_meter::LevelMeter;
 pub use meters::Meters;
 pub use sound_editor::SoundEditor;
+pub use spectrum::Spectrum;
 pub use theme::Theme;
 pub use toolbar::TransportStatus;
 
@@ -37,6 +39,7 @@ pub struct Studio<'a> {
 	pub settings: &'a mut Settings,
 	pub project: &'a mut Project,
 	pub meters: &'a mut Meters,
+	pub spectrum: &'a Spectrum,
 	pub theme: &'a Theme,
 	pub status: &'a TransportStatus,
 	pub commands: &'a mut Vec<EngineCommand>,

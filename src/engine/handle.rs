@@ -8,6 +8,7 @@ use super::{EngineCommand, Garbage, Telemetry};
 pub struct EngineHandle {
 	commands: Producer<EngineCommand>,
 	garbage: Consumer<Garbage>,
+	analysis: Consumer<f32>,
 	telemetry: Arc<Telemetry>,
 	sample_rate: f32,
 	max_channels: usize,
@@ -18,6 +19,7 @@ impl EngineHandle {
 	pub(super) fn new(
 		commands: Producer<EngineCommand>,
 		garbage: Consumer<Garbage>,
+		analysis: Consumer<f32>,
 		telemetry: Arc<Telemetry>,
 		sample_rate: f32,
 		max_channels: usize,
@@ -26,6 +28,7 @@ impl EngineHandle {
 		Self {
 			commands,
 			garbage,
+			analysis,
 			telemetry,
 			sample_rate,
 			max_channels,
@@ -52,6 +55,22 @@ impl EngineHandle {
 		}
 
 		collected
+	}
+
+	pub fn drain_analysis(&mut self, target: &mut Vec<f32>) -> usize {
+		let available = self.analysis.slots();
+
+		match self.analysis.read_chunk(available) {
+			Ok(chunk) => {
+				let (first, second) = chunk.as_slices();
+				target.extend_from_slice(first);
+				target.extend_from_slice(second);
+				chunk.commit_all();
+
+				available
+			}
+			Err(_) => 0,
+		}
 	}
 
 	pub fn telemetry(&self) -> &Telemetry {

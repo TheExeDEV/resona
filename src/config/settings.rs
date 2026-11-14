@@ -32,6 +32,7 @@ const UNDO_RANGE: RangeInclusive<usize> = 0..=1000;
 const BUFFER_SECONDS_RANGE: RangeInclusive<f32> = 0.5..=30.0;
 const EXPORT_LOOPS_RANGE: RangeInclusive<u32> = 1..=1000;
 const TRACK_RANGE: RangeInclusive<usize> = 1..=500;
+const FFT_SIZE_RANGE: RangeInclusive<usize> = 256..=16_384;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -199,6 +200,9 @@ pub struct UiSettings {
 	pub show_mixer: bool,
 	pub playlist_step_width: f32,
 	pub playlist_track_height: f32,
+	pub spectrum_fft_size: usize,
+	pub spectrum_floor_db: f32,
+	pub spectrum_falloff_db_per_second: f32,
 	pub browser_width: f32,
 	pub inspector_width: f32,
 	pub mixer_height: f32,
@@ -334,6 +338,7 @@ impl Settings {
 		let ui = &mut self.ui;
 		ui.refresh_rate_hz = clamp_range(ui.refresh_rate_hz, &REFRESH_RATE_RANGE);
 		ui.keyboard_octave = clamp_range(ui.keyboard_octave, &OCTAVE_RANGE);
+		ui.spectrum_fft_size = clamp_range(ui.spectrum_fft_size.next_power_of_two(), &FFT_SIZE_RANGE);
 
 		if ui.piano_roll_lowest_note >= ui.piano_roll_highest_note {
 			ui.piano_roll_lowest_note = defaults.ui.piano_roll_lowest_note;
@@ -408,6 +413,9 @@ impl Default for UiSettings {
 			show_mixer: true,
 			playlist_step_width: 6.0,
 			playlist_track_height: 46.0,
+			spectrum_fft_size: 2048,
+			spectrum_floor_db: -90.0,
+			spectrum_falloff_db_per_second: 60.0,
 			browser_width: 220.0,
 			inspector_width: 300.0,
 			mixer_height: 250.0,

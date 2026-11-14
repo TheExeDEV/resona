@@ -491,3 +491,16 @@ fn transport_reports_musical_position() {
 		}
 	);
 }
+
+#[test]
+fn master_output_is_published_for_analysis() {
+	let (mut engine, mut handle) = synth_engine();
+
+	handle.send(note_on());
+	let output = render(&mut engine, 1_024);
+	let mut analysis = Vec::new();
+
+	assert_eq!(handle.drain_analysis(&mut analysis), 1_024);
+	assert!((analysis[100] - (output[200] + output[201]) * 0.5).abs() < 1e-6);
+	assert_eq!(handle.drain_analysis(&mut analysis), 0);
+}

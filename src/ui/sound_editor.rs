@@ -500,6 +500,7 @@ impl SoundEditor {
 				&self.effect_values,
 				sample_rate,
 				graph_id,
+				None,
 			) {
 				self.effect_values.set(param, value);
 			}

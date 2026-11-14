@@ -13,6 +13,8 @@ use crate::dsp::units::db_to_gain;
 use crate::instruments::{Metronome, MetronomeConfig, SynthConfig};
 use crate::sound::AudioClip;
 
+const ANALYSIS_BUFFERS: usize = 4;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamFormat {
 	pub sample_rate: u32,
@@ -35,6 +37,7 @@ pub struct EngineConfig {
 	pub metronome: MetronomeConfig,
 	pub sampler_voices: usize,
 	pub sampler_release_ms: f32,
+	pub analysis_capacity: usize,
 }
 
 impl EngineConfig {
@@ -57,6 +60,7 @@ impl EngineConfig {
 			metronome: MetronomeConfig::from_settings(&settings.metronome, sample_rate),
 			sampler_voices: settings.sampler.voices,
 			sampler_release_ms: settings.sampler.release_ms,
+			analysis_capacity: settings.ui.spectrum_fft_size * ANALYSIS_BUFFERS,
 		}
 	}
 }
@@ -64,10 +68,12 @@ impl EngineConfig {
 pub fn create(config: EngineConfig) -> (Engine, EngineHandle) {
 	let (command_producer, command_consumer) = RingBuffer::new(config.command_queue_capacity);
 	let (garbage_producer, garbage_consumer) = RingBuffer::new(config.command_queue_capacity);
+	let (analysis_producer, analysis_consumer) = RingBuffer::new(config.analysis_capacity.max(1));
 	let telemetry = Arc::new(Telemetry::new(config.max_channels));
 	let handle = EngineHandle::new(
 		command_producer,
 		garbage_consumer,
+		analysis_consumer,
 		Arc::clone(&telemetry),
 		config.format.sample_rate as f32,
 		config.max_channels,
@@ -75,7 +81,13 @@ pub fn create(config: EngineConfig) -> (Engine, EngineHandle) {
 	);
 
 	(
-		Engine::new(config, command_consumer, garbage_producer, telemetry),
+		Engine::new(
+			config,
+			command_consumer,
+			garbage_producer,
+			analysis_producer,
+			telemetry,
+		),
 		handle,
 	)
 }
@@ -92,6 +104,7 @@ struct PreviewVoice {
 pub struct Engine {
 	commands: Consumer<EngineCommand>,
 	garbage: Producer<Garbage>,
+	analysis: Producer<f32>,
 	telemetry: Arc<Telemetry>,
 	transport: Transport,
 	metronome: Metronome,
@@ -114,6 +127,7 @@ impl Engine {
 		config: EngineConfig,
 		commands: Consumer<EngineCommand>,
 		garbage: Producer<Garbage>,
+		analysis: Producer<f32>,
 		telemetry: Arc<Telemetry>,
 	) -> Self {
 		let sample_rate = config.format.sample_rate as f32;
@@ -131,6 +145,7 @@ impl Engine {
 		Self {
 			commands,
 			garbage,
+			analysis,
 			telemetry,
 			transport: Transport::new(sample_rate, config.tempo_bpm, config.beats_per_bar),
 			metronome: Metronome::new(config.metronome),
@@ -482,6 +497,7 @@ impl Engine {
 
 			peak_left = peak_left.max(left.abs());
 			peak_right = peak_right.max(right.abs());
+			self.click[index] = (left + right) * 0.5;
 
 			if channels == 1 {
 				frame[0] = (left + right) * 0.5;
@@ -494,6 +510,20 @@ impl Engine {
 
 		output[frames * channels..].fill(0.0);
 		self.telemetry.accumulate_master(peak_left, peak_right);
+		self.publish_analysis(frames);
+	}
+
+	fn publish_analysis(&mut self, frames: usize) {
+		let writable = self.analysis.slots().min(frames);
+
+		if let Ok(mut chunk) = self.analysis.write_chunk(writable) {
+			let (first, second) = chunk.as_mut_slices();
+			let split = first.len();
+
+			first.copy_from_slice(&self.click[..split]);
+			second.copy_from_slice(&self.click[split..writable]);
+			chunk.commit_all();
+		}
 	}
 }
 

@@ -38,6 +38,10 @@ very little CPU and memory, and works the same on Windows, macOS and Linux.
   offline, with undo and redo, a time ruler, a stereo view, a context menu and
   shortcuts. Open and save WAV files, preview the selection and send the result
   to the project as a sampler channel and a playlist clip.
+- **Spectrum analyzer.** A live master spectrum in the toolbar and behind the
+  equalizer curves, computed with an FFT on the interface thread.
+- **Parametric EQ.** Six bands with an interactive response graph: drag the
+  points, scroll to change the width, double-click to reset.
 - **Export.** Render the pattern or the whole song to a 16-bit, 24-bit or
   32-bit float WAV file.
 - **Real-time audio engine.** The audio thread never allocates, locks or
