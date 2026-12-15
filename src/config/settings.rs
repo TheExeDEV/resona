@@ -8,7 +8,8 @@ use directories::UserDirs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::Rgb;
+use super::paths::{default_projects_dir, workspace_dir};
+use super::{AppearanceSettings, Rgb};
 use crate::dsp::{EnvelopeParams, Waveform};
 use crate::engine::TEMPO_RANGE;
 use crate::instruments::{DrumParams, InstrumentKind};
@@ -33,6 +34,8 @@ const BUFFER_SECONDS_RANGE: RangeInclusive<f32> = 0.5..=30.0;
 const EXPORT_LOOPS_RANGE: RangeInclusive<u32> = 1..=1000;
 const TRACK_RANGE: RangeInclusive<usize> = 1..=500;
 const FFT_SIZE_RANGE: RangeInclusive<usize> = 256..=16_384;
+
+pub const THEME_REVISION: u32 = 3;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
@@ -63,6 +66,7 @@ pub struct Settings {
 	pub project: ProjectSettings,
 	pub ui: UiSettings,
 	pub theme: ThemeSettings,
+	pub appearance: AppearanceSettings,
 	pub keyboard: KeyboardSettings,
 }
 
@@ -119,6 +123,7 @@ pub struct ExportSettings {
 #[serde(default)]
 pub struct BrowserSettings {
 	pub sample_folders: Vec<PathBuf>,
+	pub plugin_folders: Vec<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +135,7 @@ pub struct ProjectSettings {
 	pub recent: Vec<PathBuf>,
 	pub max_recent: usize,
 	pub show_start_screen: bool,
+	pub autosave_seconds: u32,
 }
 
 impl ProjectSettings {
@@ -215,6 +221,8 @@ pub struct UiSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeSettings {
+	#[serde(default)]
+	pub revision: u32,
 	pub accent: Rgb,
 	pub meter_low: Rgb,
 	pub meter_mid: Rgb,
@@ -344,6 +352,16 @@ impl Settings {
 			ui.piano_roll_lowest_note = defaults.ui.piano_roll_lowest_note;
 			ui.piano_roll_highest_note = defaults.ui.piano_roll_highest_note;
 		}
+
+		if self.project.projects_folder == workspace_dir() {
+			self.project.projects_folder = default_projects_dir();
+		}
+
+		if self.theme.revision < THEME_REVISION {
+			self.theme = defaults.theme;
+		}
+
+		self.appearance = self.appearance.sanitized();
 
 		self
 	}
@@ -506,6 +524,7 @@ impl Default for BrowserSettings {
 				.and_then(|dirs| dirs.audio_dir().map(Path::to_path_buf))
 				.into_iter()
 				.collect(),
+			plugin_folders: Vec::new(),
 		}
 	}
 }
@@ -521,13 +540,11 @@ impl Default for ProjectSettings {
 				InstrumentKind::Synth,
 			],
 			playlist_tracks: 16,
-			projects_folder: UserDirs::new()
-				.and_then(|dirs| dirs.document_dir().map(Path::to_path_buf))
-				.unwrap_or_else(std::env::temp_dir)
-				.join("Resona Projects"),
+			projects_folder: default_projects_dir(),
 			recent: Vec::new(),
 			max_recent: 12,
 			show_start_screen: true,
+			autosave_seconds: 30,
 		}
 	}
 }
@@ -535,41 +552,42 @@ impl Default for ProjectSettings {
 impl Default for ThemeSettings {
 	fn default() -> Self {
 		Self {
-			accent: Rgb::new(0xFF, 0x9F, 0x1C),
-			meter_low: Rgb::new(0x3D, 0xDC, 0x84),
-			meter_mid: Rgb::new(0xFF, 0xD1, 0x66),
-			meter_high: Rgb::new(0xEF, 0x47, 0x6F),
+			revision: THEME_REVISION,
+			accent: Rgb::new(0x5C, 0xCB, 0xFF),
+			meter_low: Rgb::new(0x46, 0xC8, 0xFF),
+			meter_mid: Rgb::new(0xFF, 0xB5, 0x47),
+			meter_high: Rgb::new(0xFF, 0x4D, 0x3D),
 			meter_mid_threshold_db: -12.0,
 			meter_high_threshold_db: -3.0,
-			white_key: Rgb::new(0xEE, 0xEE, 0xEE),
-			black_key: Rgb::new(0x22, 0x22, 0x26),
-			step_off: Rgb::new(0x3A, 0x3F, 0x47),
-			step_off_alternate: Rgb::new(0x4A, 0x40, 0x3A),
-			note: Rgb::new(0x7C, 0xD9, 0x8B),
-			waveform: Rgb::new(0x6F, 0xC3, 0xFF),
-			selection: Rgb::new(0x2E, 0x5A, 0x88),
-			playhead: Rgb::new(0xFF, 0xFF, 0xFF),
-			song_playhead: Rgb::new(0x8B, 0xE0, 0x3C),
-			background: Rgb::new(0x0A, 0x0A, 0x0A),
-			panel: Rgb::new(0x1B, 0x1B, 0x1B),
-			window: Rgb::new(0x1B, 0x1B, 0x1B),
-			stripe: Rgb::new(0x20, 0x20, 0x20),
-			widget: Rgb::new(0x32, 0x32, 0x32),
-			widget_hovered: Rgb::new(0x40, 0x40, 0x40),
-			corner_radius: 2,
+			white_key: Rgb::new(0xE4, 0xE7, 0xEE),
+			black_key: Rgb::new(0x15, 0x18, 0x20),
+			step_off: Rgb::new(0x22, 0x27, 0x33),
+			step_off_alternate: Rgb::new(0x2A, 0x30, 0x3E),
+			note: Rgb::new(0x5C, 0xCB, 0xFF),
+			waveform: Rgb::new(0x8F, 0xD8, 0xFF),
+			selection: Rgb::new(0x24, 0x50, 0x6A),
+			playhead: Rgb::new(0xF4, 0xF6, 0xFA),
+			song_playhead: Rgb::new(0xFF, 0xB5, 0x47),
+			background: Rgb::new(0x0B, 0x0E, 0x14),
+			panel: Rgb::new(0x16, 0x1A, 0x22),
+			window: Rgb::new(0x1A, 0x1F, 0x28),
+			stripe: Rgb::new(0x19, 0x1D, 0x26),
+			widget: Rgb::new(0x23, 0x28, 0x35),
+			widget_hovered: Rgb::new(0x2C, 0x33, 0x42),
+			corner_radius: 8,
 			palette: vec![
-				Rgb::new(0xB0, 0x5C, 0x8E),
-				Rgb::new(0x5E, 0x7D, 0x9C),
-				Rgb::new(0x5E, 0x9C, 0x6E),
-				Rgb::new(0x55, 0x8E, 0x9A),
-				Rgb::new(0xA0, 0x60, 0x7A),
-				Rgb::new(0x7A, 0x6E, 0xA8),
-				Rgb::new(0xA8, 0x7A, 0x5C),
-				Rgb::new(0x6E, 0x8E, 0x5A),
-				Rgb::new(0x8E, 0x5E, 0xA0),
-				Rgb::new(0x5A, 0x8A, 0x7E),
-				Rgb::new(0x9C, 0x8A, 0x52),
-				Rgb::new(0x6A, 0x74, 0x8A),
+				Rgb::new(0x6E, 0x8F, 0xBF),
+				Rgb::new(0x5F, 0xA8, 0xA0),
+				Rgb::new(0x9D, 0xB3, 0x6B),
+				Rgb::new(0xC9, 0xA5, 0x5B),
+				Rgb::new(0xC7, 0x7D, 0x5E),
+				Rgb::new(0xB8, 0x6F, 0x86),
+				Rgb::new(0x8F, 0x7D, 0xB8),
+				Rgb::new(0x6C, 0x9F, 0xC9),
+				Rgb::new(0x7F, 0xB5, 0x8F),
+				Rgb::new(0xB5, 0xA0, 0x7A),
+				Rgb::new(0xA0, 0x84, 0x8F),
+				Rgb::new(0x7C, 0x8A, 0xA6),
 			],
 		}
 	}

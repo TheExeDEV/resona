@@ -5,6 +5,7 @@ pub mod dsp;
 pub mod effects;
 pub mod engine;
 pub mod instruments;
+pub mod plugins;
 pub mod project;
 pub mod sound;
 pub mod ui;

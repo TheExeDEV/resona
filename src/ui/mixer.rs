@@ -204,11 +204,7 @@ fn strip(ui: &mut Ui, theme: &Theme, view: &StripView<'_>, meters: &mut [LevelMe
 					}
 				});
 
-				ui.label(
-					RichText::new(format!("{:.1} dB", view.gain_db))
-						.monospace()
-						.small(),
-				);
+				ui.label(RichText::new(format!("{:.1} dB", view.gain_db)).small());
 
 				if let Some(pan) = view.pan {
 					let mut value = pan;

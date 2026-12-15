@@ -184,3 +184,14 @@ fn wav_round_trips_in_every_format() {
 fn reading_a_missing_wav_fails() {
 	assert!(wav::read(&TempFile::new("wav").0).is_err());
 }
+
+#[test]
+fn deleting_everything_leaves_an_empty_sound() {
+	let mut clip = AudioClip::from_channels(SAMPLE_RATE, vec![0.5; 480], vec![-0.5; 480]);
+	let everything = 0..clip.len();
+
+	edit::delete(&mut clip, everything);
+
+	assert!(clip.is_empty());
+	assert_eq!(clip.sample_rate(), SAMPLE_RATE);
+}

@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use eframe::egui::{CollapsingHeader, RichText, ScrollArea, Ui};
+use eframe::egui::{self, CollapsingHeader, RichText, ScrollArea, Ui};
 
 use super::{Studio, UiAction};
 use crate::effects::EffectKind;
 use crate::instruments::InstrumentKind;
+use crate::plugins::{PluginFormat, PluginInfo, PluginRole, default_folders, scan_folders};
 
 const AUDIO_EXTENSIONS: [&str; 1] = ["wav"];
 const MAX_DEPTH: usize = 3;
@@ -21,6 +22,9 @@ pub struct SampleFile {
 pub struct Browser {
 	files: Vec<SampleFile>,
 	filter: String,
+	plugins: Vec<PluginInfo>,
+	plugin_problems: Vec<String>,
+	plugins_scanned: bool,
 }
 
 impl Browser {
@@ -32,6 +36,28 @@ impl Browser {
 		}
 
 		self.files.sort_by_key(|file| file.name.to_lowercase());
+	}
+
+	pub fn scan_plugins(&mut self, extra_folders: &[PathBuf]) {
+		self.plugins.clear();
+		self.plugin_problems.clear();
+
+		for format in PluginFormat::ALL {
+			let mut folders = default_folders(format);
+			folders.extend(extra_folders.iter().cloned());
+
+			let (found, problems) = scan_folders(format, &folders);
+			self.plugins.extend(found);
+			self.plugin_problems.extend(problems);
+		}
+
+		self.plugins
+			.sort_by_key(|plugin| plugin.reference.name.to_lowercase());
+		self.plugins_scanned = true;
+	}
+
+	pub fn plugins(&self) -> &[PluginInfo] {
+		&self.plugins
 	}
 
 	pub fn files(&self) -> &[SampleFile] {
@@ -69,10 +95,68 @@ impl Browser {
 					}
 				});
 
+			CollapsingHeader::new(RichText::new("Plugins").strong())
+				.default_open(true)
+				.show(ui, |ui| self.plugin_list(ui, studio));
+
 			CollapsingHeader::new(RichText::new("Samples").strong())
 				.default_open(true)
 				.show(ui, |ui| self.samples(ui, studio));
 		});
+	}
+
+	fn plugin_list(&self, ui: &mut Ui, studio: &mut Studio<'_>) {
+		if !self.plugins_scanned {
+			ui.label(RichText::new("Find the CLAP and VST3 plugins installed on this computer").weak());
+			ui.label(
+				RichText::new(format!(
+					"Portable plugins can go in {}",
+					crate::config::plugins_dir().display()
+				))
+				.small()
+				.weak(),
+			);
+
+			if ui.button("Find plugins").clicked() {
+				studio.actions.push(UiAction::ScanPlugins);
+			}
+
+			return;
+		}
+
+		ui.horizontal(|ui| {
+			ui.label(RichText::new(format!("{} found", self.plugins.len())).weak());
+
+			if ui.small_button("Rescan").clicked() {
+				studio.actions.push(UiAction::ScanPlugins);
+			}
+
+			if !self.plugin_problems.is_empty() {
+				ui.label(RichText::new(format!("{} skipped", self.plugin_problems.len())).weak())
+					.on_hover_text(self.plugin_problems.join("\n"));
+			}
+		});
+
+		for (title, roles) in [
+			("Effects", &[PluginRole::Effect, PluginRole::Other][..]),
+			("Instruments", &[PluginRole::Instrument][..]),
+		] {
+			let group: Vec<&PluginInfo> = self
+				.plugins
+				.iter()
+				.filter(|plugin| roles.contains(&plugin.role))
+				.collect();
+
+			if group.is_empty() {
+				continue;
+			}
+
+			ui.label(RichText::new(title).strong());
+
+			for plugin in group {
+				plugin_row(ui, studio, plugin);
+			}
+		}
 	}
 
 	fn samples(&mut self, ui: &mut Ui, studio: &mut Studio<'_>) {
@@ -123,6 +207,32 @@ impl Browser {
 				}
 			});
 		}
+	}
+}
+
+fn plugin_row(ui: &mut Ui, studio: &mut Studio<'_>, plugin: &PluginInfo) {
+	let reference = &plugin.reference;
+	let usable = reference.format.is_hosted() && plugin.role != PluginRole::Instrument;
+	let label = format!("+ {}", reference.name);
+	let detail = if plugin.vendor.is_empty() {
+		reference.format.label().to_owned()
+	} else {
+		format!("{}, {}", plugin.vendor, reference.format.label())
+	};
+	let hint = if !reference.format.is_hosted() {
+		format!("{detail}\nVST3 loading arrives in the next update")
+	} else if plugin.role == PluginRole::Instrument {
+		format!("{detail}\nInstrument plugins arrive in the next update")
+	} else {
+		format!("{detail}\nAdd to the selected mixer track")
+	};
+	let response = ui
+		.add_enabled(usable, egui::Button::selectable(false, label))
+		.on_hover_text(&hint)
+		.on_disabled_hover_text(&hint);
+
+	if response.clicked() {
+		studio.actions.push(UiAction::AddPlugin(reference.clone()));
 	}
 }
 

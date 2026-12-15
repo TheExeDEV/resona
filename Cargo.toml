@@ -11,7 +11,7 @@ repository = "https://github.com/TheExeDEV/resona"
 publish = false
 
 [workspace.dependencies]
-eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11"] }
 serde = { version = "1", features = ["derive"] }
 directories = "6"
 thiserror = "2"
@@ -19,7 +19,7 @@ log = "0.4"
 serde_json = "1"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 missing_debug_implementations = "warn"
 
 [workspace.lints.clippy]
@@ -57,7 +57,18 @@ directories.workspace = true
 thiserror.workspace = true
 log.workspace = true
 serde_json.workspace = true
+bytemuck = { version = "1", features = ["derive"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
+clap-sys = "0.6"
+libloading = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+	"Win32_Foundation",
+	"Win32_Graphics_Gdi",
+	"Win32_System_LibraryLoader",
+	"Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev]
 opt-level = 1

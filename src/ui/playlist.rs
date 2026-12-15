@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use eframe::egui::{
 	self, Align2, Color32, CornerRadius, CursorIcon, FontId, Key, Modifiers, PointerButton, Pos2, Rect,
 	RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, pos2, vec2,
@@ -19,6 +21,30 @@ const MIN_STEP_WIDTH: f32 = 1.5;
 const MAX_STEP_WIDTH: f32 = 48.0;
 const ZOOM_FACTOR: f32 = 1.15;
 const LABEL_FONT: f32 = 11.0;
+const LIST_ROW_HEIGHT: f32 = 28.0;
+const LIST_ROW_GAP: f32 = 2.0;
+const LIST_ROW_INSET: f32 = 10.0;
+const LIST_ROW_RADIUS: u8 = 7;
+const LIST_MARK_SIZE: f32 = 9.0;
+const KEY_GAP: f32 = 2.0;
+const KEY_RADIUS: u8 = 4;
+const KEY_LIP_WIDTH: f32 = 7.0;
+const KEY_PRESS_DEPTH: f32 = 3.0;
+const KEY_HOVER_LIGHT: f32 = 0.35;
+const SWATCH_SIZE: f32 = 9.0;
+const KEYBED: Color32 = Color32::from_rgb(0x0E, 0x10, 0x15);
+const IVORY_TOP: Color32 = Color32::from_rgb(0xF1, 0xF2, 0xF5);
+const IVORY_BOTTOM: Color32 = Color32::from_rgb(0xCF, 0xD3, 0xDB);
+const IVORY_LIP: Color32 = Color32::from_rgb(0xA9, 0xAE, 0xB9);
+const EBONY_TOP: Color32 = Color32::from_rgb(0x34, 0x38, 0x43);
+const EBONY_BOTTOM: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x26);
+const EBONY_LIP: Color32 = Color32::from_rgb(0x12, 0x14, 0x19);
+const KEY_TEXT: Color32 = Color32::from_rgb(0x1B, 0x1E, 0x25);
+const KEY_TEXT_MUTED: Color32 = Color32::from_rgb(0x7A, 0x80, 0x8D);
+const LED_HOUSING: Color32 = Color32::from_rgb(0x2A, 0x2D, 0x34);
+const LED_ON: Color32 = Color32::from_rgb(0x6B, 0xE0, 0x4A);
+const LED_OFF: Color32 = Color32::from_rgb(0x1E, 0x3A, 0x18);
+const MUTE_LED_SIZE: f32 = 10.0;
 const PREVIEW_SAMPLES_PER_COLUMN: usize = 48;
 const AUDIO_PALETTE_OFFSET: usize = 5;
 const CLIP_BODY_MIX: f32 = 0.42;
@@ -58,7 +84,35 @@ impl Snap {
 enum Drag {
 	Move { clip: usize, grab_steps: f32 },
 	Resize { clip: usize },
+	Marquee { origin: Pos2 },
 	Seek,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Tool {
+	#[default]
+	Select,
+	Draw,
+}
+
+impl Tool {
+	const ALL: [Self; 2] = [Self::Select, Self::Draw];
+
+	const fn label(self) -> &'static str {
+		match self {
+			Self::Select => "Select",
+			Self::Draw => "Draw",
+		}
+	}
+
+	const fn hint(self) -> &'static str {
+		match self {
+			Self::Select => {
+				"Click to select, drag on empty space to select several clips, double-click to add (B to switch)"
+			}
+			Self::Draw => "Click to paint the current pattern or sound (B to switch)",
+		}
+	}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,12 +130,25 @@ pub struct PlaylistState {
 	snap: Snap,
 	brush: Option<ClipSource>,
 	drag: Option<Drag>,
-	selected: Option<usize>,
+	selected: BTreeSet<usize>,
+	marquee: Option<Rect>,
+	tool: Tool,
 	menu: Option<MenuTarget>,
 	follow: bool,
 }
 
 impl PlaylistState {
+	fn select_only(&mut self, clip: usize) {
+		self.selected.clear();
+		self.selected.insert(clip);
+	}
+
+	fn focus(&mut self, clip: usize) {
+		if !self.selected.contains(&clip) {
+			self.select_only(clip);
+		}
+	}
+
 	pub fn new(step_width: f32, track_height: f32) -> Self {
 		Self {
 			step_width: step_width.clamp(MIN_STEP_WIDTH, MAX_STEP_WIDTH),
@@ -90,7 +157,9 @@ impl PlaylistState {
 			snap: Snap::default(),
 			brush: Some(ClipSource::Pattern(0)),
 			drag: None,
-			selected: None,
+			selected: BTreeSet::new(),
+			marquee: None,
+			tool: Tool::default(),
 			menu: None,
 			follow: true,
 		}
@@ -153,12 +222,33 @@ pub fn show(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) {
 	});
 
 	handle_delete_key(ui, studio, state);
+	handle_tool_key(ui, state);
+}
+
+fn handle_tool_key(ui: &Ui, state: &mut PlaylistState) {
+	if ui.ctx().egui_wants_keyboard_input() {
+		return;
+	}
+
+	if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::B)) {
+		state.tool = match state.tool {
+			Tool::Select => Tool::Draw,
+			Tool::Draw => Tool::Select,
+		};
+	}
 }
 
 fn header(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) {
 	ui.horizontal(|ui| {
 		ui.heading("Playlist");
 		ui.label(RichText::new("Arrangement").weak());
+		ui.separator();
+
+		for tool in Tool::ALL {
+			ui.selectable_value(&mut state.tool, tool, tool.label())
+				.on_hover_text(tool.hint());
+		}
+
 		ui.separator();
 		ui.label("Snap");
 
@@ -188,11 +278,6 @@ fn header(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) {
 		{
 			studio.project.set_mode(PlayMode::Song, studio.commands);
 		}
-
-		ui.label(
-			RichText::new("Click to paint or select · drag to move · drag the right edge to resize · Del to delete · right-click for options")
-				.weak(),
-		);
 	});
 }
 
@@ -201,19 +286,28 @@ fn picker(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) {
 		.id_salt("playlist_picker")
 		.auto_shrink([false, false])
 		.show(ui, |ui| {
+			ui.spacing_mut().item_spacing.y = LIST_ROW_GAP;
 			ui.label(RichText::new("Patterns").strong());
 
 			for (index, pattern) in studio.project.patterns().iter().enumerate() {
 				let source = ClipSource::Pattern(index);
 				let color = studio.theme.palette_color(pattern.color);
 
-				if swatch_row(ui, &pattern.name, color, state.brush == Some(source)).clicked() {
+				if list_row(
+					ui,
+					studio.theme,
+					&pattern.name,
+					RowMark::Color(color),
+					state.brush == Some(source),
+				)
+				.clicked()
+				{
 					state.brush = Some(source);
 					studio.actions.push(UiAction::SelectPattern(index));
 				}
 			}
 
-			if ui.small_button("+ New pattern").clicked() {
+			if list_row(ui, studio.theme, "New pattern", RowMark::Add, false).clicked() {
 				let index = studio.project.add_pattern(studio.commands);
 				state.brush = Some(ClipSource::Pattern(index));
 			}
@@ -239,20 +333,88 @@ fn picker(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) {
 				let source = ClipSource::Audio(slot);
 				let color = studio.theme.palette_color(slot + AUDIO_PALETTE_OFFSET);
 
-				if swatch_row(ui, &name, color, state.brush == Some(source)).clicked() {
+				if list_row(
+					ui,
+					studio.theme,
+					&name,
+					RowMark::Color(color),
+					state.brush == Some(source),
+				)
+				.clicked()
+				{
 					state.brush = Some(source);
 				}
 			}
 		});
 }
 
-fn swatch_row(ui: &mut Ui, label: &str, color: Color32, selected: bool) -> egui::Response {
-	ui.horizontal(|ui| {
-		let (rect, _) = ui.allocate_exact_size(vec2(10.0, 16.0), Sense::hover());
-		ui.painter().rect_filled(rect, CornerRadius::same(2), color);
-		ui.selectable_label(selected, label)
-	})
-	.inner
+#[derive(Clone, Copy, Debug)]
+enum RowMark {
+	Color(Color32),
+	Add,
+}
+
+fn list_row(ui: &mut Ui, theme: &Theme, label: &str, mark: RowMark, selected: bool) -> egui::Response {
+	let size = vec2(ui.available_width(), LIST_ROW_HEIGHT);
+	let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+	let painter = ui.painter();
+	let hovered = response.hovered();
+	let fill = if selected {
+		Color32::from_white_alpha(16)
+	} else if hovered {
+		Color32::from_white_alpha(7)
+	} else {
+		Color32::TRANSPARENT
+	};
+	let mark_center = pos2(
+		rect.left() + LIST_ROW_INSET + LIST_MARK_SIZE * 0.5,
+		rect.center().y,
+	);
+	let text_color = match (mark, selected) {
+		(RowMark::Add, _) => ui.visuals().weak_text_color(),
+		(_, true) => Color32::WHITE,
+		(_, false) => ui.visuals().text_color(),
+	};
+
+	painter.rect_filled(rect, CornerRadius::same(LIST_ROW_RADIUS), fill);
+
+	if selected {
+		let bar = Rect::from_min_size(rect.left_top() + vec2(0.0, 6.0), vec2(2.5, rect.height() - 12.0));
+		painter.rect_filled(bar, CornerRadius::same(1), theme.accent);
+	}
+
+	match mark {
+		RowMark::Color(color) => {
+			painter.circle_filled(mark_center, LIST_MARK_SIZE * 0.5, color);
+		}
+		RowMark::Add => {
+			let arm = LIST_MARK_SIZE * 0.45;
+			let stroke = Stroke::new(1.5, text_color);
+
+			painter.line_segment(
+				[mark_center - vec2(arm, 0.0), mark_center + vec2(arm, 0.0)],
+				stroke,
+			);
+			painter.line_segment(
+				[mark_center - vec2(0.0, arm), mark_center + vec2(0.0, arm)],
+				stroke,
+			);
+		}
+	}
+
+	painter.text(
+		pos2(mark_center.x + LIST_MARK_SIZE * 0.5 + 9.0, rect.center().y),
+		Align2::LEFT_CENTER,
+		label,
+		FontId::proportional(13.0),
+		text_color,
+	);
+
+	if hovered {
+		ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+	}
+
+	response
 }
 
 fn source_color(theme: &Theme, project: &Project, source: ClipSource) -> Color32 {
@@ -298,7 +460,19 @@ fn arrangement(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) 
 
 	painter.rect_filled(area, CornerRadius::ZERO, studio.theme.background);
 	paint_grid(&painter, &geometry, studio.project, studio.theme);
-	paint_clips(&painter, &geometry, studio, state.selected);
+	paint_clips(&painter, &geometry, studio, &state.selected);
+
+	if let Some(area) = state.marquee {
+		let accent = studio.theme.accent;
+
+		painter.rect(
+			area,
+			CornerRadius::same(3),
+			accent.gamma_multiply(0.12),
+			Stroke::new(1.0, accent.gamma_multiply(0.8)),
+			StrokeKind::Inside,
+		);
+	}
 	paint_ruler(ui, &painter, &geometry, studio.project);
 	paint_overview(ui, &painter, &geometry, studio, state);
 	paint_playhead(&painter, &geometry, studio);
@@ -445,7 +619,12 @@ fn paint_grid(painter: &egui::Painter, geometry: &Geometry, project: &Project, t
 	}
 }
 
-fn paint_clips(painter: &egui::Painter, geometry: &Geometry, studio: &Studio<'_>, selected: Option<usize>) {
+fn paint_clips(
+	painter: &egui::Painter,
+	geometry: &Geometry,
+	studio: &Studio<'_>,
+	selected: &BTreeSet<usize>,
+) {
 	let project = &*studio.project;
 	let theme = studio.theme;
 	let grid_painter = painter.with_clip_rect(geometry.grid);
@@ -465,7 +644,7 @@ fn paint_clips(painter: &egui::Painter, geometry: &Geometry, studio: &Studio<'_>
 			.background
 			.lerp_to_gamma(color, if muted { 0.4 } else { CLIP_TITLE_MIX });
 		let title = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + CLIP_TITLE_HEIGHT));
-		let is_selected = selected == Some(index);
+		let is_selected = selected.contains(&index);
 
 		grid_painter.rect_filled(rect, CornerRadius::same(2), body);
 		grid_painter.rect_filled(
@@ -681,8 +860,11 @@ fn paint_headers(ui: &Ui, painter: &egui::Painter, geometry: &Geometry, studio: 
 	let corner = Rect::from_min_max(geometry.area.min, pos2(geometry.grid.left(), geometry.grid.top()));
 	let header_painter = painter.with_clip_rect(headers);
 
-	painter.rect_filled(corner, CornerRadius::ZERO, ui.visuals().window_fill);
-	header_painter.rect_filled(headers, CornerRadius::ZERO, ui.visuals().panel_fill);
+	let pointer = ui.ctx().pointer_hover_pos();
+	let pressed = ui.input(|input| input.pointer.primary_down());
+
+	painter.rect_filled(corner, CornerRadius::ZERO, KEYBED);
+	header_painter.rect_filled(headers, CornerRadius::ZERO, KEYBED);
 
 	for (index, track) in studio.project.playlist().tracks.iter().enumerate() {
 		let top = geometry.y_of(index);
@@ -695,33 +877,146 @@ fn paint_headers(ui: &Ui, painter: &egui::Painter, geometry: &Geometry, studio: 
 			continue;
 		}
 
-		let color = studio.theme.palette_color(track.color);
-		let fill = studio
-			.theme
-			.background
-			.lerp_to_gamma(color, if track.muted { 0.3 } else { 0.75 });
+		let hovered = pointer.is_some_and(|pointer| row.contains(pointer));
+		let state = KeyState {
+			muted: track.muted,
+			hovered,
+			pressed: hovered && pressed,
+		};
+		let key = paint_key(&header_painter, row, state);
+		let swatch = Rect::from_center_size(
+			pos2(key.left() + 14.0, key.center().y),
+			vec2(SWATCH_SIZE, SWATCH_SIZE),
+		);
+		let swatch_color = studio.theme.palette_color(track.color);
 
-		header_painter.rect_filled(row.shrink2(vec2(2.0, 1.0)), CornerRadius::same(2), fill);
+		header_painter.rect_filled(
+			swatch,
+			CornerRadius::same(2),
+			if track.muted {
+				swatch_color.gamma_multiply(0.4)
+			} else {
+				swatch_color
+			},
+		);
+		header_painter.rect_stroke(
+			swatch,
+			CornerRadius::same(2),
+			Stroke::new(1.0, Color32::from_black_alpha(70)),
+			StrokeKind::Inside,
+		);
 		header_painter.text(
-			row.left_top() + vec2(8.0, 6.0),
-			Align2::LEFT_TOP,
+			pos2(swatch.right() + 8.0, key.center().y),
+			Align2::LEFT_CENTER,
 			&track.name,
-			FontId::proportional(12.0),
-			Color32::WHITE,
+			FontId::proportional(12.5),
+			if track.muted { KEY_TEXT_MUTED } else { KEY_TEXT },
 		);
 
-		let led = mute_led_rect(row);
-		let led_color = if track.muted {
-			Color32::from_gray(60)
-		} else {
-			studio.theme.meter_low
-		};
-		header_painter.circle_filled(led.center(), led.width() / 2.0, led_color);
+		paint_mute_led(&header_painter, mute_led_rect(key), !track.muted);
 	}
 }
 
-fn mute_led_rect(row: Rect) -> Rect {
-	Rect::from_center_size(pos2(row.right() - 14.0, row.bottom() - 12.0), vec2(10.0, 10.0))
+#[derive(Clone, Copy, Debug)]
+struct KeyState {
+	muted: bool,
+	hovered: bool,
+	pressed: bool,
+}
+
+fn paint_key(painter: &egui::Painter, row: Rect, state: KeyState) -> Rect {
+	let key = key_rect(row, state.pressed);
+	let (top, bottom, lip) = if state.muted {
+		(EBONY_TOP, EBONY_BOTTOM, EBONY_LIP)
+	} else {
+		(IVORY_TOP, IVORY_BOTTOM, IVORY_LIP)
+	};
+	let light = if state.hovered && !state.pressed {
+		KEY_HOVER_LIGHT
+	} else {
+		0.0
+	};
+	let top = top.lerp_to_gamma(Color32::WHITE, light);
+	let bottom = bottom.lerp_to_gamma(Color32::WHITE, light * 0.5);
+	let lip_rect = Rect::from_min_max(pos2(key.right() - KEY_LIP_WIDTH, key.top()), key.max);
+	let body = Rect::from_min_max(key.min, pos2(lip_rect.left(), key.bottom()));
+
+	painter.add(
+		egui::epaint::RectShape::filled(
+			key.translate(vec2(1.0, 1.5)),
+			CornerRadius::same(KEY_RADIUS),
+			Color32::from_black_alpha(150),
+		)
+		.with_blur_width(3.0),
+	);
+	painter.rect_filled(lip_rect, rounded_end(), lip);
+	painter.add(vertical_gradient(body, top, bottom));
+	painter.hline(
+		body.x_range(),
+		body.top() + 0.5,
+		Stroke::new(1.0, Color32::from_white_alpha(if state.muted { 18 } else { 140 })),
+	);
+	painter.vline(
+		lip_rect.left(),
+		key.y_range(),
+		Stroke::new(1.0, Color32::from_black_alpha(60)),
+	);
+
+	key
+}
+
+fn key_rect(row: Rect, pressed: bool) -> Rect {
+	let sink = if pressed { KEY_PRESS_DEPTH } else { 0.0 };
+
+	Rect::from_min_max(
+		pos2(row.left(), row.top() + KEY_GAP * 0.5),
+		pos2(row.right() - KEY_GAP - sink, row.bottom() - KEY_GAP * 0.5),
+	)
+}
+
+fn rounded_end() -> CornerRadius {
+	CornerRadius {
+		nw: 0,
+		sw: 0,
+		ne: KEY_RADIUS,
+		se: KEY_RADIUS,
+	}
+}
+
+fn vertical_gradient(rect: Rect, top: Color32, bottom: Color32) -> egui::Shape {
+	let mut mesh = egui::Mesh::default();
+
+	mesh.colored_vertex(rect.left_top(), top);
+	mesh.colored_vertex(rect.right_top(), top);
+	mesh.colored_vertex(rect.right_bottom(), bottom);
+	mesh.colored_vertex(rect.left_bottom(), bottom);
+	mesh.add_triangle(0, 1, 2);
+	mesh.add_triangle(0, 2, 3);
+
+	egui::Shape::mesh(mesh)
+}
+
+fn paint_mute_led(painter: &egui::Painter, led: Rect, active: bool) {
+	let center = led.center();
+	let radius = led.width() * 0.5;
+
+	painter.circle_filled(center, radius, LED_HOUSING);
+	painter.circle_stroke(center, radius, Stroke::new(1.0, Color32::from_black_alpha(90)));
+
+	if active {
+		painter.circle_filled(center, radius + 2.5, LED_ON.gamma_multiply(0.25));
+		painter.circle_filled(center, radius - 1.5, LED_ON);
+		painter.circle_filled(center + vec2(-1.0, -1.0), 1.2, Color32::from_white_alpha(200));
+	} else {
+		painter.circle_filled(center, radius - 1.5, LED_OFF);
+	}
+}
+
+fn mute_led_rect(key: Rect) -> Rect {
+	Rect::from_center_size(
+		pos2(key.right() - KEY_LIP_WIDTH - 14.0, key.center().y),
+		vec2(MUTE_LED_SIZE, MUTE_LED_SIZE),
+	)
 }
 
 fn snapped(step: f32, snap: u32) -> u32 {
@@ -763,7 +1058,7 @@ fn handle_pointer(
 		state.menu = if in_headers {
 			Some(MenuTarget::Track(geometry.track_at(pointer.y)))
 		} else if let Some((index, _)) = hovered_clip {
-			state.selected = Some(index);
+			state.focus(index);
 			Some(MenuTarget::Clip(index))
 		} else if in_grid {
 			Some(MenuTarget::Empty {
@@ -777,10 +1072,23 @@ fn handle_pointer(
 		return;
 	}
 
-	if response.double_clicked()
-		&& let Some((index, _)) = hovered_clip
-	{
-		open_source(studio, index);
+	if response.double_clicked() {
+		if let Some((index, _)) = hovered_clip {
+			open_source(studio, index);
+		} else if in_grid
+			&& state.tool == Tool::Select
+			&& let Some(source) = state.brush
+		{
+			let track = geometry.track_at(pointer.y);
+			let start = snapped(geometry.step_at(pointer.x), snap);
+
+			if let Some(clip) = studio.project.add_clip(track, start, source, studio.commands) {
+				state.select_only(clip);
+			}
+		}
+
+		state.drag = None;
+		state.marquee = None;
 
 		return;
 	}
@@ -793,7 +1101,7 @@ fn handle_pointer(
 			pos2(geometry.grid.left(), top + geometry.track_height),
 		);
 
-		if mute_led_rect(row).expand(4.0).contains(pointer)
+		if mute_led_rect(key_rect(row, false)).expand(4.0).contains(pointer)
 			&& let Some(muted) = studio
 				.project
 				.playlist()
@@ -820,6 +1128,7 @@ fn handle_pointer(
 			in_ruler,
 			hovered_clip,
 			snap,
+			ui.input(|input| input.modifiers.shift),
 		);
 	}
 
@@ -829,6 +1138,7 @@ fn handle_pointer(
 
 	if response.drag_stopped() || response.clicked() {
 		state.drag = None;
+		state.marquee = None;
 	}
 }
 
@@ -842,6 +1152,7 @@ fn start_drag(
 	in_ruler: bool,
 	hovered_clip: Option<(usize, bool)>,
 	snap: u32,
+	additive: bool,
 ) -> Option<Drag> {
 	if in_ruler {
 		return Some(Drag::Seek);
@@ -854,7 +1165,12 @@ fn start_drag(
 	if let Some((index, near_edge)) = hovered_clip {
 		let clip = studio.project.playlist().clips[index];
 		state.brush = Some(clip.source);
-		state.selected = Some(index);
+
+		if additive {
+			state.selected.insert(index);
+		} else {
+			state.focus(index);
+		}
 
 		return Some(if near_edge {
 			Drag::Resize { clip: index }
@@ -866,12 +1182,20 @@ fn start_drag(
 		});
 	}
 
+	if state.tool == Tool::Select {
+		if !additive {
+			state.selected.clear();
+		}
+
+		return Some(Drag::Marquee { origin: pointer });
+	}
+
 	let source = state.brush?;
 	let track = geometry.track_at(pointer.y);
 	let start = snapped(geometry.step_at(pointer.x), snap);
 	let clip = studio.project.add_clip(track, start, source, studio.commands)?;
 
-	state.selected = Some(clip);
+	state.select_only(clip);
 
 	Some(Drag::Move {
 		clip,
@@ -882,7 +1206,7 @@ fn start_drag(
 fn continue_drag(
 	geometry: &Geometry,
 	studio: &mut Studio<'_>,
-	state: &PlaylistState,
+	state: &mut PlaylistState,
 	pointer: Pos2,
 	snap: u32,
 ) {
@@ -908,8 +1232,48 @@ fn continue_drag(
 				.min(studio.project.playlist().tracks.len().saturating_sub(1));
 
 			if start != current.start || track != current.track {
+				let shift_steps = i64::from(start) - i64::from(current.start);
+				let shift_tracks = track as i64 - current.track as i64;
+				let last_track = studio.project.playlist().tracks.len().saturating_sub(1) as i64;
+				let others: Vec<(usize, PlaylistClip)> = state
+					.selected
+					.iter()
+					.filter(|other| **other != clip)
+					.filter_map(|other| {
+						studio
+							.project
+							.playlist()
+							.clips
+							.get(*other)
+							.map(|found| (*other, *found))
+					})
+					.collect();
+
 				studio.project.move_clip(clip, track, start, studio.commands);
+
+				for (other, placed) in others {
+					let moved_start = (i64::from(placed.start) + shift_steps).max(0) as u32;
+					let moved_track = (placed.track as i64 + shift_tracks).clamp(0, last_track) as usize;
+
+					studio
+						.project
+						.move_clip(other, moved_track, moved_start, studio.commands);
+				}
 			}
+		}
+		Some(Drag::Marquee { origin }) => {
+			let area = Rect::from_two_pos(origin, pointer);
+
+			state.marquee = Some(area);
+			state.selected = studio
+				.project
+				.playlist()
+				.clips
+				.iter()
+				.enumerate()
+				.filter(|(_, clip)| geometry.clip_rect(clip).intersects(area))
+				.map(|(index, _)| index)
+				.collect();
 		}
 		Some(Drag::Resize { clip }) => {
 			let Some(current) = studio.project.playlist().clips.get(clip).copied() else {
@@ -970,13 +1334,13 @@ fn open_source(studio: &mut Studio<'_>, index: usize) {
 }
 
 fn delete_selected(studio: &mut Studio<'_>, state: &mut PlaylistState) {
-	if let Some(index) = state.selected.take() {
+	for index in std::mem::take(&mut state.selected).into_iter().rev() {
 		studio.project.remove_clip(index, studio.commands);
 	}
 }
 
 fn handle_delete_key(ui: &Ui, studio: &mut Studio<'_>, state: &mut PlaylistState) {
-	if ui.ctx().egui_wants_keyboard_input() || state.selected.is_none() {
+	if ui.ctx().egui_wants_keyboard_input() || state.selected.is_empty() {
 		return;
 	}
 
@@ -1022,7 +1386,7 @@ fn clip_menu(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState, in
 			.add_clip(clip.track, clip.end(), clip.source, studio.commands)
 		{
 			studio.project.resize_clip(copy, clip.length, studio.commands);
-			state.selected = Some(copy);
+			state.select_only(copy);
 		}
 
 		ui.close();
@@ -1063,7 +1427,7 @@ fn clip_menu(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState, in
 	ui.separator();
 
 	if ui.add(egui::Button::new("Delete").shortcut_text("Del")).clicked() {
-		state.selected = Some(index);
+		state.focus(index);
 		delete_selected(studio, state);
 		ui.close();
 	}
@@ -1119,7 +1483,11 @@ fn empty_menu(ui: &mut Ui, studio: &mut Studio<'_>, state: &mut PlaylistState, t
 		.button(format!("Add “{}” here", studio.project.source_name(source)))
 		.clicked()
 	{
-		state.selected = studio.project.add_clip(track, step, source, studio.commands);
+		state.selected = studio
+			.project
+			.add_clip(track, step, source, studio.commands)
+			.into_iter()
+			.collect();
 		ui.close();
 	}
 

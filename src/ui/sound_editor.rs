@@ -9,6 +9,8 @@ use eframe::egui::{
 
 use super::icons::{Icon, icon_button};
 use super::inspector::param_control;
+use super::motion::spring_from;
+use super::surface::glass_card;
 use super::widgets::{wide_button, wide_button_enabled};
 use super::{Studio, Theme, UiAction, eq_graph};
 use crate::config::EditorSettings;
@@ -27,6 +29,25 @@ const MIN_VISIBLE_FRAMES: f64 = 64.0;
 const RULER_TICK_SPACING: f32 = 90.0;
 const RECORD_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 const GAIN_RANGE: std::ops::RangeInclusive<f32> = -24.0..=24.0;
+const ACTION_BAR_MARGIN: f32 = 14.0;
+const ACTION_BAR_EDGE: f32 = 160.0;
+const ACTION_BAR_RISE: f32 = 10.0;
+const ACTION_BAR_OPS: [EditOp; 7] = [
+	EditOp::Trim,
+	EditOp::Silence,
+	EditOp::FadeIn,
+	EditOp::FadeOut,
+	EditOp::Normalize,
+	EditOp::Reverse,
+	EditOp::Delete,
+];
+const TOAST_SECONDS: f32 = 1.4;
+const TOAST_FADE: f32 = 0.18;
+const TOAST_MARGIN: f32 = 18.0;
+const TOAST_PADDING: egui::Vec2 = vec2(16.0, 8.0);
+const LIVE_MARGIN: f32 = 14.0;
+const LIVE_HEADER: f32 = 22.0;
+const LIVE_PULSE_SPEED: f32 = 5.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum EditOp {
@@ -40,6 +61,7 @@ enum EditOp {
 	FadeOut,
 	Gain(f32),
 	Effect,
+	Clear,
 }
 
 impl EditOp {
@@ -55,6 +77,39 @@ impl EditOp {
 			Self::FadeOut => "Fade out",
 			Self::Gain(_) => "Apply gain",
 			Self::Effect => "Apply effect",
+			Self::Clear => "Delete the whole sound",
+		}
+	}
+
+	const fn done(self) -> &'static str {
+		match self {
+			Self::Trim => "Trimmed - Ctrl+Z to undo",
+			Self::Delete => "Deleted - Ctrl+Z to undo",
+			Self::Silence => "Silenced",
+			Self::Normalize => "Normalized",
+			Self::Reverse => "Reversed",
+			Self::Invert => "Polarity inverted",
+			Self::FadeIn => "Faded in",
+			Self::FadeOut => "Faded out",
+			Self::Gain(_) => "Gain applied",
+			Self::Effect => "Effect applied",
+			Self::Clear => "Sound deleted - Ctrl+Z to undo",
+		}
+	}
+
+	const fn short_label(self) -> &'static str {
+		match self {
+			Self::Trim => "Trim",
+			Self::Delete => "Delete",
+			Self::Silence => "Silence",
+			Self::Normalize => "Normalize",
+			Self::Reverse => "Reverse",
+			Self::Invert => "Invert",
+			Self::FadeIn => "Fade in",
+			Self::FadeOut => "Fade out",
+			Self::Gain(_) => "Gain",
+			Self::Effect => "Effect",
+			Self::Clear => "Delete all",
 		}
 	}
 
@@ -81,6 +136,14 @@ pub struct SoundEditor {
 	effect: EffectKind,
 	effect_values: ParamValues,
 	recording_seconds: Option<f64>,
+	live_peaks: Vec<f32>,
+	toast: Option<Toast>,
+}
+
+#[derive(Clone, Debug)]
+struct Toast {
+	text: &'static str,
+	shown_at: f64,
 }
 
 impl SoundEditor {
@@ -104,6 +167,8 @@ impl SoundEditor {
 			effect: EffectKind::Filter,
 			effect_values: EffectKind::Filter.default_values(),
 			recording_seconds: None,
+			live_peaks: Vec::new(),
+			toast: None,
 		}
 	}
 
@@ -126,7 +191,22 @@ impl SoundEditor {
 	}
 
 	pub fn set_recording(&mut self, seconds: Option<f64>) {
+		if seconds.is_some() && self.recording_seconds.is_none() {
+			self.live_peaks.clear();
+		}
+
 		self.recording_seconds = seconds;
+	}
+
+	pub fn live_peaks_mut(&mut self) -> &mut Vec<f32> {
+		&mut self.live_peaks
+	}
+
+	fn notify(&mut self, ui: &Ui, text: &'static str) {
+		self.toast = Some(Toast {
+			text,
+			shown_at: ui.input(|input| input.time),
+		});
 	}
 
 	pub fn target_range(&self) -> Range<usize> {
@@ -236,6 +316,14 @@ impl SoundEditor {
 				let (kind, values) = (self.effect, self.effect_values);
 				self.apply(|clip| edit::apply_effect(clip, range, kind, &values));
 			}
+			EditOp::Clear => {
+				self.apply(|clip| {
+					let everything = 0..clip.len();
+					edit::delete(clip, everything);
+				});
+				self.selection = None;
+				self.zoom_to_fit();
+			}
 		}
 	}
 
@@ -276,20 +364,22 @@ impl SoundEditor {
 			)
 		});
 
-		if undo {
-			self.undo();
+		if undo && self.undo() {
+			self.notify(ui, "Undone");
 		}
 
-		if redo {
-			self.redo();
+		if redo && self.redo() {
+			self.notify(ui, "Redone");
 		}
 
 		if select_all && !self.clip.is_empty() {
 			self.selection = Some(0..self.clip.len());
+			self.notify(ui, "Selected all");
 		}
 
 		if delete && self.can_run(EditOp::Delete) {
 			self.run(EditOp::Delete);
+			self.notify(ui, EditOp::Delete.done());
 		}
 	}
 
@@ -322,11 +412,35 @@ impl SoundEditor {
 				});
 			}
 
+			let deletes_selection = self.can_run(EditOp::Delete);
+			let stop_hint = if deletes_selection {
+				"Delete the selection (Ctrl+Z to undo)"
+			} else {
+				"Stop playback"
+			};
+
 			if icon_button(ui, Icon::Stop, TRANSPORT_BUTTON, false, ui.visuals().text_color())
-				.on_hover_text("Stop playback")
+				.on_hover_text(stop_hint)
 				.clicked()
 			{
 				studio.actions.push(UiAction::StopPreview);
+
+				if deletes_selection {
+					self.run(EditOp::Delete);
+					self.notify(ui, EditOp::Delete.done());
+				}
+			}
+
+			let clearable = self.can_run(EditOp::Clear);
+
+			if icon_button(ui, Icon::Trash, TRANSPORT_BUTTON, false, studio.theme.meter_high)
+				.on_hover_text(EditOp::Clear.label())
+				.clicked()
+				&& clearable
+			{
+				studio.actions.push(UiAction::StopPreview);
+				self.run(EditOp::Clear);
+				self.notify(ui, EditOp::Clear.done());
 			}
 
 			ui.separator();
@@ -544,6 +658,13 @@ impl SoundEditor {
 
 		painter.rect_filled(area, CornerRadius::same(4), ui.visuals().extreme_bg_color);
 
+		if let Some(seconds) = self.recording_seconds {
+			paint_live_recording(ui, &painter, area, &self.live_peaks, seconds, theme);
+			ui.ctx().request_repaint();
+
+			return;
+		}
+
 		if self.clip.is_empty() {
 			let message = if self.recording_seconds.is_some() {
 				"Recording… press the record button again to stop"
@@ -659,6 +780,25 @@ impl SoundEditor {
 			self.selection = None;
 		}
 
+		if let Some(selection) = self.selection.clone()
+			&& self.drag_anchor.is_none()
+			&& selection.end > selection.start
+		{
+			let left = x_of(selection.start as f64).max(area.left());
+			let right = x_of(selection.end as f64).min(area.right());
+			let center = ((left + right) * 0.5)
+				.min(area.right() - ACTION_BAR_EDGE)
+				.max(area.left() + ACTION_BAR_EDGE);
+			let anchor = pos2(center, lanes.bottom() - ACTION_BAR_MARGIN);
+
+			if let Some(op) = self.action_bar(ui, theme, anchor, area) {
+				self.run(op);
+				self.notify(ui, op.done());
+			}
+		}
+
+		self.paint_toast(ui, &painter, area, theme);
+
 		response.context_menu(|ui| {
 			for op in [
 				EditOp::Trim,
@@ -675,6 +815,7 @@ impl SoundEditor {
 					.clicked()
 				{
 					self.run(op);
+					self.notify(ui, op.done());
 					ui.close();
 				}
 			}
@@ -757,6 +898,156 @@ impl SoundEditor {
 				.clamp(0.0, (length - self.view_frames).max(0.0));
 		}
 	}
+}
+
+impl SoundEditor {
+	fn action_bar(&self, ui: &Ui, theme: &Theme, anchor: egui::Pos2, bounds: Rect) -> Option<EditOp> {
+		let context = ui.ctx();
+		let id = ui.scope_id().with("selection_actions");
+		let appear = spring_from(context, id.with("appear"), 0.0, 1.0, theme.glass.spring);
+		let mut chosen = None;
+		egui::Area::new(id)
+			.order(egui::Order::Middle)
+			.pivot(Align2::CENTER_BOTTOM)
+			.constrain_to(bounds)
+			.fixed_pos(anchor + vec2(0.0, (1.0 - appear) * ACTION_BAR_RISE))
+			.show(context, |ui| {
+				ui.multiply_opacity(appear.clamp(0.0, 1.0));
+
+				glass_card(ui, theme, |ui| {
+					ui.horizontal(|ui| {
+						ui.spacing_mut().item_spacing.x = 4.0;
+
+						for op in ACTION_BAR_OPS {
+							let text = if op == EditOp::Delete {
+								RichText::new(op.short_label()).color(theme.meter_high)
+							} else {
+								RichText::new(op.short_label())
+							};
+
+							if ui
+								.add_enabled(self.can_run(op), Button::new(text).frame(false))
+								.on_hover_text(op.label())
+								.clicked()
+							{
+								chosen = Some(op);
+							}
+						}
+					});
+				});
+			});
+
+		chosen
+	}
+
+	fn paint_toast(&mut self, ui: &Ui, painter: &egui::Painter, area: Rect, theme: &Theme) {
+		let Some(toast) = &self.toast else {
+			return;
+		};
+		let age = (ui.input(|input| input.time) - toast.shown_at) as f32;
+
+		if age > TOAST_SECONDS {
+			self.toast = None;
+
+			return;
+		}
+
+		let fade_in = (age / TOAST_FADE).min(1.0);
+		let fade_out = ((TOAST_SECONDS - age) / TOAST_FADE).min(1.0);
+		let opacity = fade_in.min(fade_out).clamp(0.0, 1.0);
+		let font = FontId::proportional(13.5);
+		let galley = painter.layout_no_wrap(toast.text.to_owned(), font, Color32::WHITE);
+		let size = galley.size() + TOAST_PADDING * 2.0;
+		let center = pos2(
+			area.center().x,
+			area.bottom() - TOAST_MARGIN - size.y * 0.5 + (1.0 - fade_in) * 8.0,
+		);
+		let rect = Rect::from_center_size(center, size);
+		let fill = theme.window.gamma_multiply(0.95 * opacity);
+
+		painter.rect_filled(
+			rect.translate(vec2(0.0, 4.0)),
+			CornerRadius::same(255),
+			Color32::from_black_alpha((90.0 * opacity) as u8),
+		);
+		painter.rect_filled(rect, CornerRadius::same(255), fill);
+		painter.rect_stroke(
+			rect,
+			CornerRadius::same(255),
+			Stroke::new(1.0, Color32::from_white_alpha((30.0 * opacity) as u8)),
+			egui::StrokeKind::Inside,
+		);
+		painter.galley(
+			rect.min + TOAST_PADDING,
+			galley,
+			Color32::WHITE.gamma_multiply(opacity),
+		);
+		ui.ctx().request_repaint();
+	}
+}
+
+fn paint_live_recording(
+	ui: &Ui,
+	painter: &egui::Painter,
+	area: Rect,
+	peaks: &[f32],
+	seconds: f64,
+	theme: &Theme,
+) {
+	let lane = area.shrink2(vec2(LIVE_MARGIN, LIVE_MARGIN + LIVE_HEADER));
+	let center = lane.center().y;
+	let half = lane.height() * 0.46;
+	let columns = lane.width().max(1.0) as usize;
+	let per_column = peaks.len().div_ceil(columns).max(1);
+	let shown = peaks.len().div_ceil(per_column);
+	let time = ui.input(|input| input.time) as f32;
+	let pulse = 0.55 + 0.45 * (time * LIVE_PULSE_SPEED).sin();
+
+	painter.line_segment(
+		[pos2(lane.left(), center), pos2(lane.right(), center)],
+		Stroke::new(1.0, Color32::from_white_alpha(14)),
+	);
+
+	for (column, group) in peaks.chunks(per_column).enumerate() {
+		let peak = group.iter().copied().fold(0.0f32, f32::max).clamp(0.0, 1.0);
+		let x = lane.left() + column as f32 + 0.5;
+		let height = (peak * half).max(0.75);
+
+		painter.line_segment(
+			[pos2(x, center - height), pos2(x, center + height)],
+			Stroke::new(1.0, theme.waveform),
+		);
+	}
+
+	let cursor = lane.left() + shown as f32;
+
+	painter.line_segment(
+		[pos2(cursor, lane.top()), pos2(cursor, lane.bottom())],
+		Stroke::new(1.5, RECORD_COLOR),
+	);
+	painter.circle_filled(pos2(cursor, lane.top()), 4.0, RECORD_COLOR);
+
+	let dot = pos2(
+		area.left() + LIVE_MARGIN + 6.0,
+		area.top() + LIVE_MARGIN + LIVE_HEADER * 0.5,
+	);
+
+	painter.circle_filled(dot, 9.0, RECORD_COLOR.gamma_multiply(0.25 * pulse));
+	painter.circle_filled(dot, 5.0, RECORD_COLOR.gamma_multiply(0.6 + 0.4 * pulse));
+	painter.text(
+		dot + vec2(14.0, 0.0),
+		Align2::LEFT_CENTER,
+		format!("Recording  {}", clock(seconds)),
+		FontId::proportional(14.0),
+		ui.visuals().strong_text_color(),
+	);
+	painter.text(
+		pos2(area.right() - LIVE_MARGIN, dot.y),
+		Align2::RIGHT_CENTER,
+		"Press record again to stop",
+		FontId::proportional(12.0),
+		ui.visuals().weak_text_color(),
+	);
 }
 
 fn clock(seconds: f64) -> String {

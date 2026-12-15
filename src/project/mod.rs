@@ -7,7 +7,7 @@ mod playlist;
 pub mod song;
 
 pub use channel::ChannelState;
-pub use document::{PROJECT_EXTENSION, ProjectError, project_file_in};
+pub use document::{PROJECT_EXTENSION, ProjectError, project_file_in, project_samples_dir};
 pub use effect::EffectState;
 pub use model::{ChannelDefaults, PlayMode, Project, ProjectSetup};
 pub use pattern::Pattern;

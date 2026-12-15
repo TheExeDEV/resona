@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::config::ThemePreset;
+use crate::plugins::PluginReference;
 use crate::sound::AudioClip;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -63,6 +65,10 @@ pub enum UiAction {
 	ShowTab(CenterTab),
 	ShowWindow(Window),
 	RefreshBrowser,
+	ScanPlugins,
+	AddPlugin(PluginReference),
+	Notify(String),
+	ApplyPreset(ThemePreset),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

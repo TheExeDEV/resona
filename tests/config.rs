@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use resona::config::{Rgb, Settings};
+use resona::config::{APPEARANCE_REVISION, AppearanceSettings, Rgb, Settings, THEME_REVISION};
 use resona::dsp::Waveform;
 use resona::engine::TEMPO_RANGE;
 
@@ -129,4 +129,82 @@ fn colors_parse_and_print_as_hex() {
 	for invalid in ["", "FF9F1C", "#FFF", "#GG0000", "#FF9F1C00", "#ÿÿÿ"] {
 		assert!(invalid.parse::<Rgb>().is_err(), "{invalid}");
 	}
+}
+
+#[test]
+fn appearance_defaults_are_already_sane() {
+	let defaults = AppearanceSettings::default();
+
+	assert_eq!(defaults.clone().sanitized(), defaults);
+	assert_eq!(defaults.revision, APPEARANCE_REVISION);
+}
+
+#[test]
+fn appearance_values_are_clamped() {
+	let appearance = AppearanceSettings {
+		frost: f32::NAN,
+		glass_tint: 4.0,
+		ambient_fps: 0,
+		..AppearanceSettings::default()
+	}
+	.sanitized();
+
+	assert_eq!(appearance.frost, AppearanceSettings::default().frost);
+	assert_eq!(appearance.glass_tint, 1.0);
+	assert_eq!(appearance.ambient_fps, 1);
+}
+
+#[test]
+fn outdated_appearance_falls_back_to_defaults() {
+	let appearance = AppearanceSettings {
+		revision: 0,
+		frost: 3.0,
+		..AppearanceSettings::default()
+	}
+	.sanitized();
+
+	assert_eq!(appearance, AppearanceSettings::default());
+}
+
+#[test]
+fn themes_from_older_versions_are_replaced() {
+	let text = "[theme]
+accent = \"#FF9F1C\"
+";
+	let settings: Settings = toml::from_str(text).unwrap();
+	let settings = settings.sanitized();
+
+	assert_eq!(settings.theme.revision, THEME_REVISION);
+	assert_ne!(settings.theme.accent, Rgb::new(0xFF, 0x9F, 0x1C));
+}
+
+#[test]
+fn appearance_survives_a_round_trip() {
+	let settings = Settings::default();
+	let text = toml::to_string(&settings).unwrap();
+	let loaded: Settings = toml::from_str::<Settings>(&text).unwrap().sanitized();
+
+	assert_eq!(loaded.appearance, settings.appearance);
+}
+
+#[test]
+fn liquid_glass_settings_calm_down_but_keep_the_theme() {
+	let defaults = AppearanceSettings::default();
+	let appearance = AppearanceSettings {
+		revision: 4,
+		refraction: 16.0,
+		dispersion: 0.22,
+		specular: 0.45,
+		frost: 40.0,
+		idle_light: 0.7,
+		..AppearanceSettings::default()
+	}
+	.sanitized();
+
+	assert_eq!(appearance.revision, APPEARANCE_REVISION);
+	assert_eq!(appearance.refraction, 0.0);
+	assert_eq!(appearance.dispersion, 0.0);
+	assert_eq!(appearance.specular, 0.0);
+	assert_eq!(appearance.frost, defaults.frost);
+	assert_eq!(appearance.idle_light, 0.7);
 }

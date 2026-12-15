@@ -2,7 +2,7 @@
 
 use std::process::ExitCode;
 
-const DEFAULT_LOG_FILTER: &str = "info";
+const DEFAULT_LOG_FILTER: &str = "info,wgpu_hal::vulkan::instance=off";
 
 fn main() -> ExitCode {
 	env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(DEFAULT_LOG_FILTER)).init();

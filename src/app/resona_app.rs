@@ -8,23 +8,33 @@ use super::export::render_project;
 use super::settings_window::{SettingsRequest, SettingsWindow};
 use super::windows::{OpenWindows, WindowRequest};
 use super::{AudioSession, NoteInput, Recorder};
-use crate::config::{APP_NAME, Settings};
-use crate::engine::{EngineCommand, PreviewRequest};
+use crate::config::{APP_NAME, RECOVERY_SUFFIX, Settings, recovery_dir};
+use crate::engine::{EngineCommand, PreviewRequest, frames_per_beat};
 use crate::instruments::InstrumentKind;
-use crate::project::{ClipSource, PROJECT_EXTENSION, Project, ProjectSetup, project_file_in};
+use crate::plugins;
+use crate::project::{
+	ClipSource, PROJECT_EXTENSION, Project, ProjectSetup, project_file_in, project_samples_dir,
+};
 use crate::sound::wav;
 use crate::ui::browser::Browser;
 use crate::ui::piano_roll::PianoRollState;
 use crate::ui::playlist::PlaylistState;
 use crate::ui::start_screen::{StartAction, StartScreen, Template};
 use crate::ui::status_bar::{AudioStatus, StatusLine};
+use crate::ui::surface::{PanelTier, glass_central, glass_panel, set_gpu_ready};
 use crate::ui::{
-	CenterTab, Keymap, Meters, SoundEditor, Spectrum, Studio, Theme, TransportStatus, UiAction, Window,
-	channel_rack, menu_bar, mixer, piano_roll, playlist, status_bar, toolbar,
+	Backdrop, CenterTab, Keymap, Meters, SoundEditor, Spectrum, Studio, Theme, TransportStatus, UiAction,
+	Window, channel_rack, fonts, gpu, menu_bar, mixer, piano_roll, playlist, status_bar, tabs, toolbar,
 };
 
 const FALLBACK_SAMPLE_RATE: u32 = 48_000;
 const COMMAND_BUFFER_CAPACITY: usize = 256;
+const STAGE_BAND_CURVE: f32 = 1.8;
+const EDITOR_MIN_HEIGHT: f32 = 220.0;
+const MIXER_MIN_HEIGHT: f32 = 120.0;
+const SIDE_MIN_WIDTH: f32 = 160.0;
+const SIDE_MAX_SHARE: f32 = 0.3;
+const STAGE_BANDS_HZ: [(f32, f32); 3] = [(20.0, 250.0), (250.0, 4000.0), (4000.0, 16_000.0)];
 const WAV_FILTER: (&str, &[&str]) = ("WAV audio", &["wav"]);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +61,8 @@ pub struct ResonaApp {
 	note_input: NoteInput,
 	meters: Meters,
 	spectrum: Spectrum,
+	backdrop: Backdrop,
+	gpu_ready: bool,
 	browser: Browser,
 	editor: SoundEditor,
 	piano_roll: PianoRollState,
@@ -72,6 +84,7 @@ pub struct ResonaApp {
 	actions: Vec<UiAction>,
 	last_frame_time: Option<f64>,
 	elapsed: f32,
+	last_autosave: f64,
 }
 
 impl ResonaApp {
@@ -81,8 +94,22 @@ impl ResonaApp {
 		settings_path: Option<PathBuf>,
 		audio: Result<AudioSession, String>,
 	) -> Self {
-		let theme = Theme::from_settings(&settings.theme);
+		let theme = Theme::from_settings(&settings.theme, &settings.appearance);
 		theme.apply(&creation.egui_ctx);
+
+		fonts::install(&creation.egui_ctx);
+
+		let gpu_ready = match creation.wgpu_render_state.as_ref() {
+			Some(render_state) => {
+				let info = render_state.adapter.get_info();
+				log::info!("gpu: {} ({:?})", info.name, info.backend);
+				gpu::install(render_state);
+
+				true
+			}
+			None => false,
+		};
+		set_gpu_ready(&creation.egui_ctx, gpu_ready);
 
 		let (sample_rate, max_channels) = engine_shape(&audio, &settings);
 		let mut commands = Vec::with_capacity(COMMAND_BUFFER_CAPACITY);
@@ -96,6 +123,8 @@ impl ResonaApp {
 			note_input: NoteInput::new(settings.ui.keyboard_octave, settings.synth.default_velocity),
 			meters: Meters::new(&settings.ui, max_channels),
 			spectrum: Spectrum::new(&settings.ui, sample_rate),
+			backdrop: Backdrop::default(),
+			gpu_ready,
 			editor: SoundEditor::new(&settings.editor, sample_rate as u32),
 			playlist: PlaylistState::new(settings.ui.playlist_step_width, settings.ui.playlist_track_height),
 			start: StartScreen::new(&settings.project),
@@ -122,6 +151,7 @@ impl ResonaApp {
 			actions: Vec::new(),
 			last_frame_time: None,
 			elapsed: 0.0,
+			last_autosave: 0.0,
 			settings,
 			settings_path,
 			audio,
@@ -254,6 +284,7 @@ impl ResonaApp {
 
 		let peak = recorder.poll();
 		self.editor.set_recording(Some(recorder.seconds()));
+		recorder.drain_peaks(self.editor.live_peaks_mut());
 
 		peak
 	}
@@ -271,6 +302,25 @@ impl ResonaApp {
 		}
 
 		self.spectrum.update(self.elapsed);
+	}
+
+	fn update_backdrop(&mut self, context: &egui::Context, status: &TransportStatus) {
+		let floor = self.spectrum.floor_db();
+		let bands = STAGE_BANDS_HZ.map(|(low, high)| {
+			((self.spectrum.max_level(low, high) - floor) / -floor.min(-f32::EPSILON))
+				.clamp(0.0, 1.0)
+				.powf(STAGE_BAND_CURVE)
+		});
+		let beats = (status.playing && status.sample_rate > 0.0).then(|| {
+			let beat_length = frames_per_beat(status.sample_rate, self.project.tempo_bpm());
+
+			status.playhead_frames as f64 / beat_length.max(1.0)
+		});
+
+		set_gpu_ready(context, self.gpu_ready);
+		self.backdrop
+			.update(context, &self.theme, self.elapsed, bands, beats);
+		self.backdrop.paint(context, &self.theme);
 	}
 
 	fn flush_commands(&mut self) {
@@ -303,6 +353,10 @@ impl ResonaApp {
 
 		if animating {
 			let interval = 1.0 / self.settings.ui.refresh_rate_hz.max(1) as f32;
+
+			context.request_repaint_after(Duration::from_secs_f32(interval));
+		} else if self.backdrop.is_moving(&self.theme) {
+			let interval = 1.0 / self.theme.glass.ambient_fps.max(1) as f32;
 
 			context.request_repaint_after(Duration::from_secs_f32(interval));
 		}
@@ -396,6 +450,28 @@ impl ResonaApp {
 			UiAction::ShowWindow(Window::Settings) => self.settings_window.open(),
 			UiAction::ShowWindow(window) => self.windows.open(window),
 			UiAction::RefreshBrowser => self.browser.refresh(&self.settings.browser.sample_folders),
+			UiAction::ScanPlugins => self.browser.scan_plugins(&self.settings.browser.plugin_folders),
+			UiAction::AddPlugin(reference) => {
+				let target = self.project.mixer_target();
+				let name = reference.name.clone();
+
+				self.message = Some(
+					match self
+						.project
+						.add_plugin_insert(target, reference, &mut self.commands)
+					{
+						Ok(()) => format!("Added {name}"),
+						Err(error) => format!("Could not add {name}: {error}"),
+					},
+				);
+			}
+			UiAction::Notify(message) => self.message = Some(message),
+			UiAction::ApplyPreset(preset) => {
+				preset.apply(&mut self.settings.theme, &mut self.settings.appearance);
+				self.theme = Theme::from_settings(&self.settings.theme, &self.settings.appearance);
+				self.theme_changed = true;
+				self.persist_settings();
+			}
 		}
 	}
 
@@ -412,6 +488,7 @@ impl ResonaApp {
 			Pending::StartScreen => {
 				self.commands.push(EngineCommand::Stop);
 				self.start = StartScreen::new(&self.settings.project);
+				self.start.refresh_recovered();
 				self.screen = Screen::Start;
 			}
 			Pending::Open(path) => self.open_project(&path),
@@ -442,7 +519,7 @@ impl ResonaApp {
 
 		match self.project.save(&path) {
 			Ok(()) => {
-				self.settings.project.remember(&path);
+				self.remember(&path);
 				self.screen = Screen::Studio;
 				self.tab = CenterTab::Playlist;
 				self.notify(format!("Created {}", path.display()));
@@ -459,7 +536,13 @@ impl ResonaApp {
 				self.commands.push(EngineCommand::Stop);
 				self.commands.extend(commands);
 				self.project = project;
-				self.settings.project.remember(path);
+
+				if path.starts_with(recovery_dir()) {
+					self.project.detach_from_file();
+				} else {
+					self.remember(path);
+				}
+
 				self.screen = Screen::Studio;
 				self.tab = CenterTab::Playlist;
 				self.notify(format!("Opened {}", path.display()));
@@ -490,7 +573,8 @@ impl ResonaApp {
 
 		match self.project.save(&path) {
 			Ok(()) => {
-				self.settings.project.remember(&path);
+				self.remember(&path);
+				self.discard_recovery();
 				self.notify(format!("Saved {}", path.display()));
 
 				true
@@ -516,7 +600,14 @@ impl ResonaApp {
 				}
 			}
 			StartAction::Open(path) => self.open_project(&path),
-			StartAction::Forget(path) => self.settings.project.forget(&path),
+			StartAction::Forget(path) => {
+				self.settings.project.forget(&path);
+				self.persist_settings();
+			}
+			StartAction::Discard(path) => {
+				discard_project_copy(&path);
+				self.start.refresh_recovered();
+			}
 			StartAction::ChooseFolder => {
 				if let Some(folder) = rfd::FileDialog::new()
 					.set_directory(&self.start.folder)
@@ -540,7 +631,7 @@ impl ResonaApp {
 			SettingsRequest::ApplyAudio => self.restart_audio(),
 			SettingsRequest::Save => self.save_settings(),
 			SettingsRequest::ApplyTheme => {
-				self.theme = Theme::from_settings(&self.settings.theme);
+				self.theme = Theme::from_settings(&self.settings.theme, &self.settings.appearance);
 				self.theme_changed = true;
 			}
 			SettingsRequest::ChooseProjectsFolder => {
@@ -729,6 +820,62 @@ impl ResonaApp {
 		}
 	}
 
+	fn remember(&mut self, path: &Path) {
+		self.settings.project.remember(path);
+		self.persist_settings();
+	}
+
+	fn persist_settings(&mut self) {
+		self.settings.ui.keyboard_octave = self.note_input.octave();
+
+		if let Some(path) = &self.settings_path
+			&& let Err(error) = self.settings.save(path)
+		{
+			log::warn!("could not save settings to {}: {error}", path.display());
+		}
+	}
+
+	fn recovery_path(&self) -> PathBuf {
+		recovery_dir().join(format!(
+			"{}{RECOVERY_SUFFIX}.{PROJECT_EXTENSION}",
+			slug(self.project.name())
+		))
+	}
+
+	fn autosave(&mut self, context: &egui::Context) {
+		let interval = f64::from(self.settings.project.autosave_seconds);
+		let now = context.input(|input| input.time);
+
+		if self.screen != Screen::Studio || interval <= 0.0 || !self.project.is_dirty() {
+			self.last_autosave = now;
+
+			return;
+		}
+
+		if now - self.last_autosave < interval {
+			context.request_repaint_after(Duration::from_secs_f64(interval));
+
+			return;
+		}
+
+		self.last_autosave = now;
+
+		let path = self.recovery_path();
+
+		match self.project.save_copy(&path) {
+			Ok(()) => log::info!("autosaved to {}", path.display()),
+			Err(error) => log::warn!("could not autosave to {}: {error}", path.display()),
+		}
+	}
+
+	fn discard_recovery(&self) {
+		let path = self.recovery_path();
+
+		if path.exists() {
+			discard_project_copy(&path);
+		}
+	}
+
 	fn save_settings(&mut self) {
 		self.settings.ui.keyboard_octave = self.note_input.octave();
 
@@ -827,10 +974,16 @@ impl ResonaApp {
 			actions: &mut self.actions,
 		};
 
-		egui::Panel::top("menu").show(ui, |ui| menu_bar::show(ui, &mut studio, self.tab));
-		egui::Panel::top("toolbar").show(ui, |ui| toolbar::show(ui, &mut studio));
+		let theme = studio.theme;
 
-		egui::Panel::bottom("status").show(ui, |ui| {
+		glass_panel(ui, egui::Panel::top("menu"), theme, PanelTier::Bare, |ui| {
+			menu_bar::show(ui, &mut studio, self.tab)
+		});
+		glass_panel(ui, egui::Panel::top("toolbar"), theme, PanelTier::Rail, |ui| {
+			toolbar::show(ui, &mut studio)
+		});
+
+		glass_panel(ui, egui::Panel::bottom("status"), theme, PanelTier::Bare, |ui| {
 			status_bar::show(
 				ui,
 				StatusLine {
@@ -845,51 +998,63 @@ impl ResonaApp {
 
 		if studio.settings.ui.show_mixer {
 			let height = studio.settings.ui.mixer_height;
-			egui::Panel::bottom("mixer")
+			let limit = (ui.available_height() - EDITOR_MIN_HEIGHT).max(MIXER_MIN_HEIGHT);
+			let panel = egui::Panel::bottom("mixer")
 				.resizable(true)
 				.default_size(height)
-				.show(ui, |ui| mixer::show(ui, &mut studio));
+				.size_range(MIXER_MIN_HEIGHT..=limit);
+
+			glass_panel(ui, panel, theme, PanelTier::Rail, |ui| {
+				mixer::show(ui, &mut studio)
+			});
 		}
 
 		if studio.settings.ui.show_browser {
 			let width = studio.settings.ui.browser_width;
-			egui::Panel::left("browser")
+			let limit = (ui.available_width() * SIDE_MAX_SHARE).max(SIDE_MIN_WIDTH);
+			let panel = egui::Panel::left("browser")
 				.resizable(true)
 				.default_size(width)
-				.show(ui, |ui| self.browser.show(ui, &mut studio));
+				.size_range(SIDE_MIN_WIDTH..=limit);
+
+			glass_panel(ui, panel, theme, PanelTier::Rail, |ui| {
+				self.browser.show(ui, &mut studio)
+			});
 		}
 
 		if studio.settings.ui.show_inspector {
 			let width = studio.settings.ui.inspector_width;
-			egui::Panel::right("inspector")
+			let limit = (ui.available_width() * SIDE_MAX_SHARE).max(SIDE_MIN_WIDTH);
+			let panel = egui::Panel::right("inspector")
 				.resizable(true)
 				.default_size(width)
-				.show(ui, |ui| crate::ui::inspector::show(ui, &mut studio));
+				.size_range(SIDE_MIN_WIDTH..=limit);
+
+			glass_panel(ui, panel, theme, PanelTier::Rail, |ui| {
+				crate::ui::inspector::show(ui, &mut studio)
+			});
 		}
 
-		egui::CentralPanel::default().show(ui, |ui| {
+		glass_central(ui, theme, |ui| {
 			let tab = &mut self.tab;
 
 			ui.horizontal(|ui| {
-				for candidate in CenterTab::ALL {
-					ui.selectable_value(tab, candidate, RichText::new(candidate.label()).strong())
-						.on_hover_text(candidate.shortcut());
-				}
+				tabs::show(ui, theme, tab);
 
-				ui.separator();
-				ui.toggle_value(&mut studio.settings.ui.show_mixer, "Mixer")
-					.on_hover_text("F9");
-				ui.toggle_value(&mut studio.settings.ui.show_browser, "Browser");
-				ui.toggle_value(&mut studio.settings.ui.show_inspector, "Inspector");
+				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+					tabs::toggle(ui, theme, &mut studio.settings.ui.show_inspector, "Inspector", "");
+					tabs::toggle(ui, theme, &mut studio.settings.ui.show_browser, "Browser", "");
+					tabs::toggle(ui, theme, &mut studio.settings.ui.show_mixer, "Mixer", "F9");
+				});
 			});
-			ui.separator();
+			ui.add_space(6.0);
 
-			match *tab {
+			tabs::reveal(ui, theme, *tab, |ui| match *tab {
 				CenterTab::Playlist => playlist::show(ui, &mut studio, &mut self.playlist),
 				CenterTab::ChannelRack => channel_rack::show(ui, &mut studio),
 				CenterTab::PianoRoll => piano_roll::show(ui, &mut studio, &mut self.piano_roll),
 				CenterTab::SoundEditor => self.editor.show(ui, &mut studio, preview_frame),
-			}
+			});
 		});
 	}
 }
@@ -900,9 +1065,11 @@ impl eframe::App for ResonaApp {
 		let status = self.transport_status();
 
 		self.handle_close_request(&context);
+		plugins::poll_main_thread();
 
 		let input_peak = self.poll_recorder();
 		self.update_meters(&context, input_peak);
+		self.update_backdrop(&context, &status);
 
 		match self.screen {
 			Screen::Start => {
@@ -918,7 +1085,7 @@ impl eframe::App for ResonaApp {
 
 				if self
 					.windows
-					.show(&context, &mut self.settings, self.project.mode())
+					.show(&context, &mut self.settings, &self.theme, self.project.mode())
 					== Some(WindowRequest::Export)
 				{
 					self.actions.push(UiAction::ExportProject);
@@ -939,13 +1106,14 @@ impl eframe::App for ResonaApp {
 			self.theme.apply(&context);
 		}
 
+		self.autosave(&context);
 		self.unsaved_prompt(&context);
 		self.update_title(&context);
 		self.flush_commands();
 		self.schedule_repaint(&context, &status);
 	}
 
-	fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+	fn on_exit(&mut self) {
 		self.settings.ui.keyboard_octave = self.note_input.octave();
 
 		if let Some(path) = &self.settings_path
@@ -979,4 +1147,45 @@ fn file_stem(path: &Path) -> String {
 	path.file_stem()
 		.map(|stem| stem.to_string_lossy().into_owned())
 		.unwrap_or_else(|| "Sample".to_owned())
+}
+
+fn slug(name: &str) -> String {
+	let slug: String = name
+		.trim()
+		.chars()
+		.map(|character| {
+			if character.is_alphanumeric() {
+				character.to_ascii_lowercase()
+			} else {
+				'-'
+			}
+		})
+		.collect();
+
+	slug.split('-')
+		.filter(|part| !part.is_empty())
+		.collect::<Vec<_>>()
+		.join("-")
+}
+
+fn discard_project_copy(path: &Path) {
+	if !path.starts_with(recovery_dir()) {
+		log::warn!(
+			"refusing to delete {} outside the recovery folder",
+			path.display()
+		);
+
+		return;
+	}
+
+	if let Err(error) = std::fs::remove_file(path) {
+		log::warn!("could not remove {}: {error}", path.display());
+	}
+
+	if let Some(samples) = project_samples_dir(path)
+		&& samples.exists()
+		&& let Err(error) = std::fs::remove_dir_all(&samples)
+	{
+		log::warn!("could not remove {}: {error}", samples.display());
+	}
 }

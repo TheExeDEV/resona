@@ -12,6 +12,7 @@ use crate::dsp::{EnvelopeParams, Waveform};
 use crate::effects::EffectKind;
 use crate::engine::{EngineCommand, MAX_INSERTS, MixerTarget, Note};
 use crate::instruments::{DrumParams, InstrumentKind};
+use crate::plugins::PluginReference;
 use crate::sound::AudioClip;
 
 const UNTITLED: &str = "Untitled";
@@ -175,6 +176,11 @@ impl Project {
 
 	pub fn is_dirty(&self) -> bool {
 		self.revision != self.saved_revision
+	}
+
+	pub fn detach_from_file(&mut self) {
+		self.path = None;
+		self.touch();
 	}
 
 	pub fn mark_saved(&mut self, path: PathBuf) {
@@ -725,6 +731,17 @@ impl Project {
 		);
 	}
 
+	pub fn set_notes(&mut self, index: usize, replacement: &[Note], commands: &mut Vec<EngineCommand>) {
+		self.edit_notes(
+			index,
+			|notes, _, _| {
+				notes.clear();
+				notes.extend_from_slice(replacement);
+			},
+			commands,
+		);
+	}
+
 	pub fn clear_notes(&mut self, index: usize, commands: &mut Vec<EngineCommand>) {
 		self.edit_notes(index, |notes, _, _| notes.clear(), commands);
 	}
@@ -874,6 +891,34 @@ impl Project {
 		chain.remove(index);
 		Self::sync_chain(target, chain, sample_rate, commands);
 		self.touch();
+	}
+
+	pub fn add_plugin_insert(
+		&mut self,
+		target: MixerTarget,
+		reference: PluginReference,
+		commands: &mut Vec<EngineCommand>,
+	) -> Result<(), String> {
+		let sample_rate = self.sample_rate;
+		let Some(chain) = self.inserts_mut(target) else {
+			return Err("there is no such mixer track".to_owned());
+		};
+
+		if chain.len() >= MAX_INSERTS {
+			return Err("the effect chain is full".to_owned());
+		}
+
+		let effect = EffectState::from_plugin(reference);
+		effect.plugin_instance(sample_rate).map_err(str::to_owned)?;
+		commands.push(EngineCommand::SetInsert {
+			target,
+			index: chain.len(),
+			unit: Some(effect.build(sample_rate)),
+		});
+		chain.push(effect);
+		self.touch();
+
+		Ok(())
 	}
 
 	pub fn move_insert(

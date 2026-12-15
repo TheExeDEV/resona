@@ -11,7 +11,7 @@ use crate::dsp::{ENVELOPE_TIME_RANGE, Waveform};
 use crate::effects::{EffectKind, ParamSpec};
 use crate::engine::MixerTarget;
 use crate::instruments::InstrumentKind;
-use crate::project::ChannelState;
+use crate::project::{ChannelState, EffectState};
 
 const KNOB_DIAMETER: f32 = 30.0;
 const MAX_BURSTS: u32 = 8;
@@ -294,12 +294,38 @@ fn sampler_controls(ui: &mut Ui, studio: &mut Studio<'_>, index: usize, channel:
 	});
 }
 
+fn plugin_controls(ui: &mut Ui, studio: &mut Studio<'_>, effect: &EffectState) {
+	let Some(instance) = effect.loaded_plugin() else {
+		ui.label(RichText::new("This plugin could not be loaded. Check that it is still installed.").weak());
+
+		return;
+	};
+
+	if !instance.has_editor() {
+		ui.label(RichText::new("This plugin has no window of its own").weak());
+
+		return;
+	}
+
+	let label = if instance.is_editor_open() {
+		"Show plugin window"
+	} else {
+		"Open plugin window"
+	};
+
+	if ui.button(label).clicked()
+		&& let Err(error) = instance.open_editor()
+	{
+		studio.actions.push(UiAction::Notify(error));
+	}
+}
+
 fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 	let count = studio.project.inserts(target).len();
 	let mut index = 0;
 
 	while index < count.min(studio.project.inserts(target).len()) {
-		let effect = studio.project.inserts(target)[index];
+		let effect = studio.project.inserts(target)[index].clone();
 
 		Frame::group(ui.style()).show(ui, |ui| {
 			let mut removed = false;
@@ -317,7 +343,7 @@ fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 						.set_insert_bypass(target, index, !enabled, studio.commands);
 				}
 
-				ui.label(RichText::new(effect.kind.label()).strong());
+				ui.label(RichText::new(effect.label()).strong());
 
 				ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
 					let delete = Button::new(RichText::new("Delete").color(ui.visuals().error_fg_color));
@@ -373,6 +399,10 @@ fn effects_section(ui: &mut Ui, studio: &mut Studio<'_>, target: MixerTarget) {
 
 			if removed {
 				return;
+			}
+
+			if effect.kind == EffectKind::Plugin {
+				plugin_controls(ui, studio, &effect);
 			}
 
 			let sample_rate = studio.project.sample_rate();

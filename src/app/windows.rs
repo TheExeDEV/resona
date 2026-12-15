@@ -3,7 +3,8 @@ use eframe::egui::{self, ComboBox, DragValue, Grid, RichText};
 use crate::config::{APP_NAME, Settings};
 use crate::project::PlayMode;
 use crate::sound::wav::WavFormat;
-use crate::ui::Window;
+use crate::ui::surface::glass_window;
+use crate::ui::{Theme, Window};
 
 #[derive(Clone, Debug, Default)]
 pub struct OpenWindows {
@@ -31,55 +32,59 @@ impl OpenWindows {
 		&mut self,
 		context: &egui::Context,
 		settings: &mut Settings,
+		theme: &Theme,
 		mode: PlayMode,
 	) -> Option<WindowRequest> {
 		let mut request = None;
 
-		egui::Window::new("Export to WAV")
-			.open(&mut self.export)
-			.collapsible(false)
-			.resizable(false)
-			.show(context, |ui| {
-				let what = match mode {
-					PlayMode::Pattern => "the current pattern (PAT mode)",
-					PlayMode::Song => "the playlist arrangement (SONG mode)",
-				};
+		let export = egui::Window::new("Export to WAV").resizable(false);
 
-				ui.label(format!("Renders {what}"));
+		glass_window(context, "Export to WAV", &mut self.export, theme, export, |ui| {
+			let what = match mode {
+				PlayMode::Pattern => "the current pattern (PAT mode)",
+				PlayMode::Song => "the playlist arrangement (SONG mode)",
+			};
 
-				Grid::new("export").num_columns(2).show(ui, |ui| {
-					ui.label("Loops");
-					ui.add(DragValue::new(&mut settings.export.loops).range(1..=1000));
-					ui.end_row();
+			ui.label(format!("Renders {what}"));
 
-					ui.label("Tail");
-					ui.add(
-						DragValue::new(&mut settings.export.tail_seconds)
-							.range(0.0..=30.0)
-							.suffix(" s"),
-					);
-					ui.end_row();
+			Grid::new("export").num_columns(2).show(ui, |ui| {
+				ui.label("Loops");
+				ui.add(DragValue::new(&mut settings.export.loops).range(1..=1000));
+				ui.end_row();
 
-					ui.label("Format");
-					ComboBox::from_id_salt("export_format")
-						.selected_text(settings.export.format.label())
-						.show_ui(ui, |ui| {
-							for format in WavFormat::ALL {
-								ui.selectable_value(&mut settings.export.format, format, format.label());
-							}
-						});
-					ui.end_row();
-				});
+				ui.label("Tail");
+				ui.add(
+					DragValue::new(&mut settings.export.tail_seconds)
+						.range(0.0..=30.0)
+						.suffix(" s"),
+				);
+				ui.end_row();
 
-				if ui.button("Export WAV…").clicked() {
-					request = Some(WindowRequest::Export);
-				}
+				ui.label("Format");
+				ComboBox::from_id_salt("export_format")
+					.selected_text(settings.export.format.label())
+					.show_ui(ui, |ui| {
+						for format in WavFormat::ALL {
+							ui.selectable_value(&mut settings.export.format, format, format.label());
+						}
+					});
+				ui.end_row();
 			});
 
-		egui::Window::new("Keyboard shortcuts")
-			.open(&mut self.shortcuts)
-			.collapsible(false)
-			.show(context, |ui| {
+			if ui.button("Export WAV...").clicked() {
+				request = Some(WindowRequest::Export);
+			}
+		});
+
+		let shortcuts = egui::Window::new("Keyboard shortcuts");
+
+		glass_window(
+			context,
+			"Keyboard shortcuts",
+			&mut self.shortcuts,
+			theme,
+			shortcuts,
+			|ui| {
 				Grid::new("shortcuts")
 					.num_columns(2)
 					.striped(true)
@@ -110,18 +115,18 @@ impl OpenWindows {
 							ui.end_row();
 						}
 					});
-			});
+			},
+		);
 
-		egui::Window::new(format!("About {APP_NAME}"))
-			.open(&mut self.about)
-			.collapsible(false)
-			.resizable(false)
-			.show(context, |ui| {
-				ui.heading(APP_NAME);
-				ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-				ui.label("A lightweight cross-platform digital audio workstation.");
-				ui.label(RichText::new("Licensed under MIT OR Apache-2.0").weak());
-			});
+		let about_title = format!("About {APP_NAME}");
+		let about = egui::Window::new(&about_title).resizable(false);
+
+		glass_window(context, &about_title, &mut self.about, theme, about, |ui| {
+			ui.heading(APP_NAME);
+			ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
+			ui.label("A lightweight cross-platform digital audio workstation.");
+			ui.label(RichText::new("Licensed under MIT OR Apache-2.0").weak());
+		});
 
 		request
 	}

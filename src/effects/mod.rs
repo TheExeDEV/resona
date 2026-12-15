@@ -18,6 +18,8 @@ pub use param::{EqBand, MAX_PARAMS, ParamSpec, ParamValues};
 pub use parametric::ParametricEq;
 pub use reverb::Reverb;
 
+use crate::plugins::PluginProcessor;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EffectKind {
@@ -28,6 +30,7 @@ pub enum EffectKind {
 	Distortion,
 	Delay,
 	Reverb,
+	Plugin,
 }
 
 impl EffectKind {
@@ -50,6 +53,7 @@ impl EffectKind {
 			Self::Distortion => "Distortion",
 			Self::Delay => "Delay",
 			Self::Reverb => "Reverb",
+			Self::Plugin => "Plugin",
 		}
 	}
 
@@ -62,6 +66,7 @@ impl EffectKind {
 			Self::Distortion => distortion::PARAMS,
 			Self::Delay => delay::PARAMS,
 			Self::Reverb => reverb::PARAMS,
+			Self::Plugin => &[],
 		}
 	}
 
@@ -93,7 +98,7 @@ impl EffectKind {
 	}
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum EffectUnit {
 	Filter(Filter),
 	Equalizer(Equalizer),
@@ -102,6 +107,8 @@ pub enum EffectUnit {
 	Distortion(Distortion),
 	Delay(Delay),
 	Reverb(Reverb),
+	Plugin(PluginProcessor),
+	Missing,
 }
 
 impl EffectUnit {
@@ -114,6 +121,7 @@ impl EffectUnit {
 			EffectKind::Distortion => Self::Distortion(Distortion::new()),
 			EffectKind::Delay => Self::Delay(Delay::new(sample_rate)),
 			EffectKind::Reverb => Self::Reverb(Reverb::new(sample_rate)),
+			EffectKind::Plugin => Self::Missing,
 		};
 		unit.set_values(values);
 
@@ -129,6 +137,7 @@ impl EffectUnit {
 			Self::Distortion(_) => EffectKind::Distortion,
 			Self::Delay(_) => EffectKind::Delay,
 			Self::Reverb(_) => EffectKind::Reverb,
+			Self::Plugin(_) | Self::Missing => EffectKind::Plugin,
 		}
 	}
 
@@ -143,6 +152,7 @@ impl EffectUnit {
 			Self::Distortion(effect) => effect.apply(&values),
 			Self::Delay(effect) => effect.apply(&values),
 			Self::Reverb(effect) => effect.apply(&values),
+			Self::Plugin(_) | Self::Missing => {}
 		}
 	}
 
@@ -155,6 +165,7 @@ impl EffectUnit {
 			Self::Distortion(_) => {}
 			Self::Delay(effect) => effect.reset(),
 			Self::Reverb(effect) => effect.reset(),
+			Self::Plugin(_) | Self::Missing => {}
 		}
 	}
 
@@ -167,6 +178,14 @@ impl EffectUnit {
 			Self::Distortion(effect) => effect.process(left, right),
 			Self::Delay(effect) => effect.process(left, right),
 			Self::Reverb(effect) => effect.process(left, right),
+			Self::Plugin(plugin) => plugin.process(left, right),
+			Self::Missing => {}
+		}
+	}
+
+	pub fn retire(&mut self) {
+		if let Self::Plugin(plugin) = self {
+			plugin.retire();
 		}
 	}
 }

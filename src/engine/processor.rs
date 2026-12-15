@@ -262,7 +262,8 @@ impl Engine {
 			EngineCommand::AllNotesOff => self.channels.iter_mut().for_each(Channel::all_notes_off),
 			EngineCommand::Preview(request) => self.start_preview(request),
 			EngineCommand::SetInsert { target, index, unit } => {
-				if let Some(old) = self.inserts(target).and_then(|chain| chain.replace(index, unit)) {
+				if let Some(mut old) = self.inserts(target).and_then(|chain| chain.replace(index, unit)) {
+					old.retire();
 					self.discard(Garbage::Effect(old));
 				}
 			}
@@ -318,7 +319,9 @@ impl Engine {
 				garbage[0] = non_empty_notes(channel.replace_notes(Box::new([])));
 				garbage[1] = channel.set_sample(None).map(Garbage::Clip);
 
-				for unit in channel.inserts.take_all() {
+				for mut unit in channel.inserts.take_all() {
+					unit.retire();
+
 					if let Err(rtrb::PushError::Full(unit)) = self.garbage.push(Garbage::Effect(unit)) {
 						std::mem::forget(unit);
 					}

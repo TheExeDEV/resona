@@ -1,9 +1,8 @@
-use eframe::egui::{
-	self, Color32, ComboBox, CornerRadius, DragValue, Frame, Margin, RichText, Slider, TextEdit, Ui, vec2,
-};
+use eframe::egui::{self, Color32, ComboBox, DragValue, FontId, Slider, TextEdit, Ui, vec2};
 
 use super::icons::{Icon, icon_button};
 use super::{Meters, Studio, Theme, UiAction};
+use super::{surface, tabs};
 use crate::config::{GAIN_DB_RANGE, Settings};
 use crate::engine::{EngineCommand, MusicalPosition, TEMPO_RANGE, frames_per_beat};
 use crate::project::{PlayMode, Project};
@@ -12,7 +11,13 @@ const BUTTON_SIZE: egui::Vec2 = vec2(34.0, 28.0);
 const METER_SIZE: egui::Vec2 = vec2(150.0, 7.0);
 const TEMPO_DRAG_SPEED: f64 = 0.2;
 const POSITION_FONT_SIZE: f32 = 20.0;
-const RECORD_COLOR: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
+const CLOCK_FONT_SIZE: f32 = 12.5;
+const MODE_FONT_SIZE: f32 = 12.5;
+const GROUP_GAP: f32 = 16.0;
+const POSITION_TEMPLATE: &str = "000.0.000";
+const CLOCK_TEMPLATE: &str = "00:00.000";
+const CPU_TEMPLATE: &str = "CPU 000%";
+const RECORD_COLOR: Color32 = Color32::from_rgb(0xFF, 0x3D, 0x5A);
 const PATTERN_STEPS_RANGE: std::ops::RangeInclusive<u32> = 1..=256;
 const PATTERN_PICKER_WIDTH: f32 = 140.0;
 const ANALYZER_SIZE: egui::Vec2 = vec2(180.0, 28.0);
@@ -28,24 +33,40 @@ pub struct TransportStatus {
 }
 
 pub fn show(ui: &mut Ui, studio: &mut Studio<'_>) {
+	let level_db = studio
+		.meters
+		.master
+		.iter()
+		.map(|meter| meter.level_db())
+		.fold(f32::NEG_INFINITY, f32::max);
+	let signal = studio.theme.signal_color(level_db);
+
 	ui.horizontal_centered(|ui| {
 		transport_buttons(ui, studio.status, studio.theme, studio.commands, studio.actions);
-		mode_switch(ui, studio.project, studio.commands);
-		ui.separator();
-		position_display(ui, studio.project, studio.status, studio.theme);
-		ui.separator();
-		lcd(ui, studio.theme, |ui| {
+		mode_switch(ui, studio.theme, studio.project, studio.commands);
+		ui.add_space(GROUP_GAP);
+		position_display(ui, studio.project, studio.status, studio.theme, signal);
+		lcd(ui, studio.theme, signal, |ui| {
 			tempo_control(ui, studio.project, studio.commands)
 		});
 		pattern_picker(ui, studio.project, studio.commands);
 		metronome_toggle(ui, studio.settings, studio.commands);
-		ui.separator();
+		ui.add_space(GROUP_GAP);
 		master_gain(ui, studio.project, studio.commands);
 		master_meters(ui, studio.meters, studio.theme);
-		analyzer(ui, studio);
-		ui.separator();
-		ui.label(RichText::new(format!("CPU {:>3.0}%", studio.meters.cpu_load * 100.0)).monospace())
-			.on_hover_text("Share of the audio deadline used by the engine");
+		analyzer(ui, studio, signal);
+		ui.add_space(GROUP_GAP);
+		let cpu = format!("CPU {:.0}%", studio.meters.cpu_load * 100.0);
+		let weak = ui.visuals().weak_text_color();
+
+		fixed_label(
+			ui,
+			&cpu,
+			CPU_TEMPLATE,
+			FontId::proportional(CLOCK_FONT_SIZE),
+			weak,
+		)
+		.on_hover_text("Share of the audio deadline used by the engine");
 	});
 }
 
@@ -84,28 +105,32 @@ fn transport_buttons(
 	}
 }
 
-fn mode_switch(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
-	ui.vertical(|ui| {
-		ui.spacing_mut().item_spacing.y = 0.0;
+fn mode_switch(ui: &mut Ui, theme: &Theme, project: &mut Project, commands: &mut Vec<EngineCommand>) {
+	let options = [
+		(PlayMode::Pattern, "Pattern", "Play the current pattern in a loop"),
+		(PlayMode::Song, "Song", "Play the playlist arrangement"),
+	];
+	let mut mode = project.mode();
 
-		for (mode, label, hint) in [
-			(PlayMode::Pattern, "PAT", "Play the current pattern in a loop"),
-			(PlayMode::Song, "SONG", "Play the playlist arrangement"),
-		] {
-			let text = RichText::new(label).small().strong();
-
-			if ui
-				.selectable_label(project.mode() == mode, text)
-				.on_hover_text(hint)
-				.clicked()
-			{
-				project.set_mode(mode, commands);
-			}
-		}
-	});
+	if tabs::segmented(
+		ui,
+		theme,
+		egui::Id::unique("resona_mode_pill"),
+		&options,
+		&mut mode,
+		FontId::proportional(MODE_FONT_SIZE),
+	) {
+		project.set_mode(mode, commands);
+	}
 }
 
-fn position_display(ui: &mut Ui, project: &Project, status: &TransportStatus, theme: &Theme) {
+fn position_display(
+	ui: &mut Ui,
+	project: &Project,
+	status: &TransportStatus,
+	theme: &Theme,
+	signal: Color32,
+) {
 	let beat_length = frames_per_beat(status.sample_rate, project.tempo_bpm());
 	let loop_frames = beat_length * f64::from(project.loop_steps()) / f64::from(project.steps_per_beat());
 	let frames = if loop_frames > 0.0 {
@@ -120,29 +145,54 @@ fn position_display(ui: &mut Ui, project: &Project, status: &TransportStatus, th
 		0.0
 	};
 
-	lcd(ui, theme, |ui| {
-		ui.label(
-			RichText::new(position.to_string())
-				.monospace()
-				.size(POSITION_FONT_SIZE)
-				.color(theme.accent),
+	lcd(ui, theme, signal, |ui| {
+		let weak = ui.visuals().weak_text_color();
+
+		fixed_label(
+			ui,
+			&position.to_string(),
+			POSITION_TEMPLATE,
+			FontId::proportional(POSITION_FONT_SIZE),
+			theme.playhead,
 		);
-		ui.label(
-			RichText::new(format_clock(seconds))
-				.monospace()
-				.color(theme.accent.gamma_multiply(0.6)),
+		fixed_label(
+			ui,
+			&format_clock(seconds),
+			CLOCK_TEMPLATE,
+			FontId::proportional(CLOCK_FONT_SIZE),
+			weak,
 		);
 	});
 }
 
-fn lcd(ui: &mut Ui, theme: &Theme, add_contents: impl FnOnce(&mut Ui)) {
-	Frame::new()
-		.fill(theme.background)
-		.corner_radius(CornerRadius::same(theme.corner_radius))
-		.inner_margin(Margin::symmetric(10, 2))
-		.show(ui, |ui| {
-			ui.horizontal_centered(add_contents);
-		});
+fn fixed_label(ui: &mut Ui, text: &str, template: &str, font: FontId, color: Color32) -> egui::Response {
+	let painter = ui.painter();
+	let width = template
+		.chars()
+		.map(|digit| {
+			painter
+				.layout_no_wrap(digit.to_string(), font.clone(), color)
+				.size()
+				.x
+		})
+		.sum::<f32>();
+	let galley = painter.layout_no_wrap(text.to_owned(), font, color);
+	let (rect, response) = ui.allocate_exact_size(
+		vec2(width.max(galley.size().x), galley.size().y),
+		egui::Sense::hover(),
+	);
+
+	ui.painter().galley(
+		rect.left_center() - vec2(0.0, galley.size().y * 0.5),
+		galley,
+		color,
+	);
+
+	response
+}
+
+fn lcd(ui: &mut Ui, theme: &Theme, glow: Color32, add_contents: impl FnOnce(&mut Ui)) {
+	surface::led(ui, theme, glow, add_contents);
 }
 
 fn tempo_control(ui: &mut Ui, project: &mut Project, commands: &mut Vec<EngineCommand>) {
@@ -248,8 +298,8 @@ fn master_meters(ui: &mut Ui, meters: &mut Meters, theme: &Theme) {
 	});
 }
 
-fn analyzer(ui: &mut Ui, studio: &Studio<'_>) {
-	lcd(ui, studio.theme, |ui| {
+fn analyzer(ui: &mut Ui, studio: &Studio<'_>, signal: Color32) {
+	lcd(ui, studio.theme, signal, |ui| {
 		let (rect, response) = ui.allocate_exact_size(ANALYZER_SIZE, egui::Sense::hover());
 		studio
 			.spectrum

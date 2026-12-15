@@ -26,13 +26,13 @@ pub fn show(ui: &mut Ui, status: StatusLine<'_>) {
 			AudioStatus::Running { info, active_voices } => {
 				ui.label(RichText::new(&info.device_name).strong());
 				ui.label(format!(
-					"{} Hz · {} ch · {}",
+					"{} Hz   {} ch   {}",
 					info.sample_rate, info.channels, info.sample_format
 				));
 
 				if let (Some(frames), Some(latency)) = (info.buffer_frames, info.latency_ms()) {
 					ui.separator();
-					ui.label(format!("{frames} frames · {latency:.1} ms"));
+					ui.label(format!("{frames} frames   {latency:.1} ms"));
 				}
 
 				ui.separator();
@@ -48,7 +48,7 @@ pub fn show(ui: &mut Ui, status: StatusLine<'_>) {
 
 		if let Some(input) = status.input {
 			ui.separator();
-			ui.label(format!("Input: {} · {} Hz", input.device_name, input.sample_rate));
+			ui.label(format!("Input: {}   {} Hz", input.device_name, input.sample_rate));
 		}
 
 		ui.separator();

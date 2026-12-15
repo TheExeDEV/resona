@@ -1,6 +1,7 @@
 use eframe::egui::{Button, Ui, containers::menu::MenuBar};
 
 use super::{CenterTab, Studio, UiAction, Window};
+use crate::config::ThemePreset;
 use crate::engine::EngineCommand;
 
 pub fn show(ui: &mut Ui, studio: &mut Studio<'_>, tab: CenterTab) {
@@ -65,6 +66,22 @@ pub fn show(ui: &mut Ui, studio: &mut Studio<'_>, tab: CenterTab) {
 			ui.checkbox(&mut panels.show_browser, "Browser");
 			ui.checkbox(&mut panels.show_inspector, "Inspector");
 			ui.checkbox(&mut panels.show_mixer, "Mixer");
+			ui.separator();
+
+			ui.menu_button("Theme", |ui| {
+				let current = studio.settings.appearance.preset;
+
+				for preset in ThemePreset::ALL {
+					if ui
+						.radio(current == preset, preset.label())
+						.on_hover_text(preset.description())
+						.clicked()
+					{
+						studio.actions.push(UiAction::ApplyPreset(preset));
+						ui.close();
+					}
+				}
+			});
 		});
 
 		ui.menu_button("Options", |ui| {

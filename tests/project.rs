@@ -386,7 +386,8 @@ fn projects_save_and_load_everything() {
 
 	assert!(!project.is_dirty());
 	assert_eq!(project.name(), "Song");
-	assert!(directory.0.join("Song").join("samples").exists());
+	assert_eq!(path, directory.0.join("Song.resona"));
+	assert!(directory.0.join("samples").join("Song").exists());
 
 	let mut commands = Vec::new();
 	let loaded = Project::load(&path, setup(), &mut commands).unwrap();
@@ -455,4 +456,39 @@ fn empty_pattern_exports_silence() {
 
 	assert!(!clip.is_empty());
 	assert_eq!(clip.peak(0..clip.len()), 0.0);
+}
+
+#[test]
+fn copies_do_not_change_where_the_project_lives() {
+	let directory = TempDir::new();
+	let path = project_file_in(&directory.0, "Song");
+	let copy = directory.0.join("temp").join("song-rec.resona");
+	let (mut project, mut commands) = project();
+	let sample = Arc::new(AudioClip::from_channels(48_000, vec![0.5; 64], vec![0.5; 64]));
+
+	project.add_sampler("Vox", sample, &mut commands).unwrap();
+	project.save(&path).unwrap();
+	project.set_tempo(140.0, &mut commands);
+	project.save_copy(&copy).unwrap();
+
+	assert!(project.is_dirty());
+	assert_eq!(project.path(), Some(path.as_path()));
+	assert!(directory.0.join("temp").join("samples").join("song-rec").exists());
+
+	let recovered = Project::load(&copy, setup(), &mut Vec::new()).unwrap();
+
+	assert_eq!(recovered.tempo_bpm(), 140.0);
+}
+
+#[test]
+fn detached_projects_ask_for_a_new_place() {
+	let directory = TempDir::new();
+	let path = project_file_in(&directory.0, "Song");
+	let (mut project, _) = project();
+
+	project.save(&path).unwrap();
+	project.detach_from_file();
+
+	assert!(project.path().is_none());
+	assert!(project.is_dirty());
 }

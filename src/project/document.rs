@@ -70,14 +70,42 @@ struct ChannelFile {
 	inserts: Vec<EffectState>,
 }
 
+pub fn project_samples_dir(path: &Path) -> Option<PathBuf> {
+	path.parent()
+		.map(|folder| folder.join(relative_samples_dir(path)))
+}
+
+fn relative_samples_dir(path: &Path) -> PathBuf {
+	let owner = sanitize(
+		&path
+			.file_stem()
+			.map(|stem| stem.to_string_lossy().into_owned())
+			.unwrap_or_default(),
+	);
+
+	Path::new(SAMPLES_FOLDER).join(owner)
+}
+
 pub fn project_file_in(folder: &Path, name: &str) -> PathBuf {
-	folder.join(name).join(format!("{name}.{PROJECT_EXTENSION}"))
+	folder.join(format!("{name}.{PROJECT_EXTENSION}"))
 }
 
 impl Project {
 	pub fn save(&mut self, path: &Path) -> Result<(), ProjectError> {
+		self.write_to(path)?;
+		self.mark_saved(path.to_path_buf());
+
+		Ok(())
+	}
+
+	pub fn save_copy(&self, path: &Path) -> Result<(), ProjectError> {
+		self.write_to(path)
+	}
+
+	fn write_to(&self, path: &Path) -> Result<(), ProjectError> {
 		let folder = path.parent().unwrap_or(Path::new("."));
-		let samples = folder.join(SAMPLES_FOLDER);
+		let relative_samples = relative_samples_dir(path);
+		let samples = folder.join(&relative_samples);
 
 		fs::create_dir_all(folder)?;
 
@@ -91,7 +119,7 @@ impl Project {
 					let file_name = format!("{}-{}.wav", sanitize(&channel.name), channel.slot);
 					wav::write(&samples.join(&file_name), clip, WavFormat::Float32)?;
 
-					Some(Path::new(SAMPLES_FOLDER).join(file_name))
+					Some(relative_samples.join(file_name))
 				}
 				None => None,
 			};
@@ -130,8 +158,6 @@ impl Project {
 		let temporary = path.with_extension(format!("{PROJECT_EXTENSION}.tmp"));
 		fs::write(&temporary, serde_json::to_string_pretty(&file)?)?;
 		fs::rename(&temporary, path)?;
-
-		self.mark_saved(path.to_path_buf());
 
 		Ok(())
 	}

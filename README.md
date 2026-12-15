@@ -11,6 +11,12 @@ very little CPU and memory, and works the same on Windows, macOS and Linux.
 
 ## Features
 
+- **GPU interface.** The interface is drawn with wgpu on Vulkan (Windows and
+  Linux) or Metal (macOS), with DirectX 12 and OpenGL as fallbacks. Panels are
+  frosted glass over a living stage that the music lights up: low, mid and high
+  frequencies each drive their own light, and the floor grid moves with the
+  beat. Springs animate tabs, windows and buttons. Everything is tunable under
+  Settings > Appearance or `[appearance]` in `settings.toml`.
 - **Start screen.** Create a project from a template, open one, or pick from
   recent projects, much like a photo editor's welcome screen.
 - **Projects.** Save and load `.resona` projects; recorded and imported sounds
@@ -212,6 +218,12 @@ together with the install scripts.
 ## Security
 
 See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
+
+## Third-party assets
+
+The interface font is [Inter](https://github.com/rsms/inter) by The Inter Project
+Authors, embedded under the SIL Open Font License 1.1 (see
+`assets/fonts/OFL.txt`).
 
 ## License
 
